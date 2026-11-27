@@ -91,6 +91,19 @@ This masks a real mismatch rather than fixing it — if you actually want
 the base working, the wheel motors need re-numbering to match the
 config (7/8/9) via the motor setup routine, not just skipping.
 
+## `Missing motor IDs: 7, 8` on `/dev/ttyACM0` — ports swapped, not dead motors
+
+`/dev/ttyACM0`/`ttyACM1` are assigned in USB plug-in order, so after a
+replug or board reset the left-arm+head board and the right-arm+base board
+can trade names. bus1 then finds arm ids 1–6 plus wheels 9/10 and reports
+the head (7/8) missing. Turning on `skip_missing_motors` here would be
+wrong: it would "connect" with the arms crossed.
+
+**Fix applied** in both robot classes: `connect()` first pings id 9 on
+each port (it only exists on bus2) and swaps `port1`/`port2` for the
+session if it's found on port1 only, logging a warning. Check with
+`ls -l /dev/serial/by-id/` which board serial is on which ttyACM.
+
 ## `Failed to write 'Torque_Enable' on id_=N ... There is no status packet!` on connect
 
 **Symptom** (after the calibration prompt, before teleop starts):

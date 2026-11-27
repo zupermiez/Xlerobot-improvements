@@ -51,8 +51,10 @@ Feetech STS3215 servos, two USB buses at 1 Mbps:
 | `/dev/ttyACM0` | bus1 (`port1`) | left arm IDs 1–6, head IDs 7–8 |
 | `/dev/ttyACM1` | bus2 (`port2`) | right arm IDs 1–6, left wheel ID 9, right wheel ID 10 |
 
-If the ports enumerate swapped, fix `port1`/`port2` in the robot's config file
-(`config_xlerobot_2wheels.py` / `config_xlerobot.py`) rather than replugging.
+The ttyACM numbers follow plug-in order and swap after a replug/reset. Both
+robot classes detect that at connect (wheel id 9 only lives on bus2) and swap
+`port1`/`port2` for the session with a warning — no config edit needed. A
+`Missing motor IDs: 7, 8` on `/dev/ttyACM0` is usually this, not dead head motors.
 `lerobot-find-port` identifies which board is which.
 
 Calibration files live in `~/.cache/huggingface/lerobot/calibration/robots/<robot_type>/<id>.json`

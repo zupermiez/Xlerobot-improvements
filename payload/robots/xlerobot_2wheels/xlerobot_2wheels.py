@@ -194,6 +194,37 @@ class XLerobot2Wheels(Robot):
         for cached_attr in ("ids", "models", "_has_different_ctrl_tables"):
             bus.__dict__.pop(cached_attr, None)
 
+    def _swap_ports_if_reversed(self) -> None:
+        """Swap bus1/bus2 ports if the USB boards enumerated the other way round.
+
+        /dev/ttyACM0/1 follow plug-in order, so a replug or board reset can swap them.
+        Base wheel id 9 only exists on bus2 (right arm + base) in every XLeRobot
+        variant, so if it answers on port1 and not on port2, the ports are reversed.
+        Swapping is skipped when the evidence isn't unambiguous (e.g. no base at all).
+        """
+        import scservo_sdk as scs
+
+        def answers(port: str, motor_id: int) -> bool:
+            ph = scs.PortHandler(port)
+            try:
+                if not ph.openPort():
+                    return False
+                ph.setBaudRate(1_000_000)
+                pk = scs.PacketHandler(0)
+                return any(pk.ping(ph, motor_id)[1] == scs.COMM_SUCCESS for _ in range(3))
+            except Exception:
+                return False
+            finally:
+                ph.closePort()
+
+        if answers(self.bus1.port, 9) and not answers(self.bus2.port, 9):
+            logger.warning(
+                f"{self}: port1 '{self.bus1.port}' and port2 '{self.bus2.port}' are swapped "
+                f"(base wheel id 9 found on port1) -- swapping them for this session."
+            )
+            self.bus1.port, self.bus2.port = self.bus2.port, self.bus1.port
+            self.bus1.port_handler, self.bus2.port_handler = self.bus2.port_handler, self.bus1.port_handler
+
     def _connect_bus_tolerant(self, bus: FeetechMotorsBus) -> None:
         """Connect a bus; if config.skip_missing_motors is set, a motor-check failure
         drops the unresponsive head/base motors instead of aborting the whole connection.
@@ -227,6 +258,7 @@ class XLerobot2Wheels(Robot):
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
 
+        self._swap_ports_if_reversed()
         self._connect_bus_tolerant(self.bus1)
         self._connect_bus_tolerant(self.bus2)
 
