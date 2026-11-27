@@ -242,6 +242,18 @@ Logs: `debug_logs/20261127_235442_*`, `20261127_235742_*`, `20261128_000233_*`, 
   fault is the motor, the driver or the MCU (needs opening it or a swap). Not yet confirmed by swapping
   the servo (e.g. left↔right elbow).
 
+**Status 2026-11-28 00:20: waiting for a spare servo.** Faulty part: **right arm, motor ID 3
+(`right_arm_elbow_flex`, STS3215 12 V)**. The arms had been at a hackathon and handled roughly beforehand.
+- Meanwhile: left-arm-only teleop works (user-confirmed, Joy-Con):
+  `XLEROBOT_DISABLE_RIGHT_ARM=1 XLEROBOT_DISABLE_BASE=1 python examples/7_xlerobot_2wheels_teleop_joycon.py`
+  (`DISABLE_BASE` because wheels 9/10 stopped answering at ~23:19 -- cable/power not checked yet).
+- When replacing: give the new servo ID 3 at 1 Mbps before installing it (connect it alone to the board and run
+  `lerobot-setup-motors` / the robot's `setup_motors()`, or Feetech's tool). Install it, then recalibrate the
+  right arm (answer `c` at the calibration prompt). Then check it with
+  `python examples/bus_experiments.py --preset control --preset single` -- every trial should be clean.
+- Re-test the supply after that: a healthy servo can draw ~2.7 A at stall. If teleop still collapses bus2 to
+  ~5 V, the power bank / PD trigger is the second culprit (see below).
+
 **Second suspect, not confirmed: the bus2 supply can't deliver ~2 A.** It falls to ~5 V (a USB-PD
 fallback level), and recovery sometimes needs several power cycles. The first crash of the day showed
 bus1 at 1.48 A, then 4.6 V. A healthy STS3215 can draw ~2.7 A at stall, so this would trip on healthy
