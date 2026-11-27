@@ -33,6 +33,7 @@ from lerobot.motors.feetech import (
 
 from ..robot import Robot
 from ..utils import ensure_safe_goal_position
+from .power_log import PowerLogger
 from .config_xlerobot import XLerobotConfig
 
 logger = logging.getLogger(__name__)
@@ -136,6 +137,8 @@ class XLerobot(Robot):
         self.head_motors = [motor for motor in self.bus1.motors if motor.startswith("head")]
         self.base_motors = [motor for motor in self.bus2.motors if motor.startswith("base")]
         self.cameras = make_cameras_from_configs(config.cameras)
+        # Opt-in power telemetry: XLEROBOT_POWER_LOG=<file.csv> (see power_log.py).
+        self._power_log = PowerLogger.from_env({"bus1": self.bus1, "bus2": self.bus2})
 
     @property
     def _state_ft(self) -> dict[str, type]:
@@ -225,8 +228,13 @@ class XLerobot(Robot):
                 f"{self}: port1 '{self.bus1.port}' and port2 '{self.bus2.port}' are swapped "
                 f"(base wheel id 9 found on port1) -- swapping them for this session."
             )
-            self.bus1.port, self.bus2.port = self.bus2.port, self.bus1.port
-            self.bus1.port_handler, self.bus2.port_handler = self.bus2.port_handler, self.bus1.port_handler
+            # Everything bound to the serial port must move together: the port handler AND
+            # the GroupSyncRead/GroupSyncWrite objects built on it in FeetechMotorsBus.__init__.
+            # (Swapping only port_handler sent every sync_read/sync_write to the other board.)
+            for attr in ("port", "port_handler", "sync_reader", "sync_writer"):
+                a, b = getattr(self.bus1, attr), getattr(self.bus2, attr)
+                setattr(self.bus1, attr, b)
+                setattr(self.bus2, attr, a)
 
     def _connect_bus_tolerant(self, bus: FeetechMotorsBus) -> None:
         """Connect a bus; if config.skip_missing_motors is set, a motor-check failure
@@ -307,6 +315,8 @@ class XLerobot(Robot):
             cam.connect()
 
         self.configure()
+        if self._power_log:
+            self._power_log.sample(force=True)  # right after torque-on
         logger.info(f"{self} connected.")
 
     @property
@@ -661,6 +671,9 @@ class XLerobot(Robot):
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
+        if self._power_log:
+            self._power_log.sample()
+
         # Read actuators position for arm and vel for base
         start = time.perf_counter()
         left_arm_pos = self.bus1.sync_read("Present_Position", self.left_arm_motors)
@@ -780,6 +793,9 @@ class XLerobot(Robot):
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
+        if self._power_log:
+            self._power_log.sample(force=True)
+            self._power_log.close()
         self.stop_base()
         self.bus1.disconnect(self.config.disable_torque_on_disconnect)
         self.bus2.disconnect(self.config.disable_torque_on_disconnect)

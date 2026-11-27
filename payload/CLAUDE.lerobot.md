@@ -73,6 +73,8 @@ python examples/joycon_test_read_CN.py                     # Joy-Con connectivit
 python examples/joycon_doctor.py                           # fix + pair + connect one L and one R Joy-Con (run before teleop)
 python examples/motor_dashboard.py                         # read-only live view of every motor register + bus stats; leave it open
 python examples/joycon_connect_test.py                     # older: reconnect already-paired Joy-Cons only
+python examples/xlerobot_power_monitor.py                  # read-only: per-bus V/mA/flags, logs dropouts to CSV
+XLEROBOT_POWER_LOG=power.csv python examples/4_...py      # same telemetry from inside any teleop run
 ```
 
 Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the

@@ -104,6 +104,34 @@ each port (it only exists on bus2) and swaps `port1`/`port2` for the
 session if it's found on port1 only, logging a warning. Check with
 `ls -l /dev/serial/by-id/` which board serial is on which ttyACM.
 
+The swap must move `port`, `port_handler`, **and** `sync_reader`/`sync_writer`
+(the latter two are built on the port handler in `FeetechMotorsBus.__init__`).
+The first version (016a055) swapped only `port_handler`, so every
+`sync_read`/`sync_write` went to the *other* board: head 7/8 and wheels 9/10
+"unreachable", calibration failing with `Failed to sync read 'Present_Position'
+on ids=[1..8]`, and left-arm goals landing on the right arm. Looks exactly like
+a flaky power supply -- it isn't. Fixed: all four attributes swap together.
+
+## Diagnosing power: motors drop out / reset mid-run
+
+Each STS3215 reports supply voltage (0.1 V), its own winding current (6.5 mA
+steps; reads 0 with torque off -- it doesn't include the electronics), and
+error flags (VOLT, SENSOR, TEMP, CURRENT, OVERLOAD).
+
+- `python examples/xlerobot_power_monitor.py` -- read-only, no teleop: polls
+  every motor, prints per-bus V / total mA / flags each second, writes a CSV,
+  and prints an event with uptime and last readings when a bus goes silent.
+  Run it idle to catch a power bank's low-load auto-off.
+- `XLEROBOT_POWER_LOG=power.csv python examples/<teleop>.py` -- same
+  telemetry (~20 Hz) from inside the robot class during teleop; logs the
+  last good reading before a dropout.
+
+After a real power loss the motors come back with torque OFF (Torque_Enable
+isn't persisted) -- that's the tell-tale versus a comms problem. For the supply
+side, an inline USB-C PD meter (shows the negotiated profile + min V / peak A)
+beats a DC clamp meter (too slow for cut-out transients, but fine for
+holding current per board).
+
 ## `Failed to write 'Torque_Enable' on id_=N ... There is no status packet!` on connect
 
 **Symptom** (after the calibration prompt, before teleop starts):
