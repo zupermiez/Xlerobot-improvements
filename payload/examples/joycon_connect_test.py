@@ -24,6 +24,22 @@ NINTENDO_VID = 0x057E
 RUMBLE_NEUTRAL = bytes([0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40])
 
 
+def open_hid_path(path):
+    """Open a HID device non-blocking with either python binding.
+
+    joycon-robotics installs both `hidapi` (hid.device) and `hid` (hid.Device);
+    whichever was installed last owns the `hid` module name.
+    """
+    if hasattr(hid, "device"):  # hidapi (cython)
+        dev = hid.device()
+        dev.open_path(path)
+        dev.set_nonblocking(True)
+    else:  # hid (ctypes)
+        dev = hid.Device(path=path)
+        dev.nonblocking = True
+    return dev
+
+
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
@@ -100,9 +116,7 @@ class JoyCon:
         for d in hid.enumerate(NINTENDO_VID):
             if norm_mac(d.get("serial_number")) == target:
                 try:
-                    dev = hid.device()
-                    dev.open_path(d["path"])
-                    dev.set_nonblocking(True)
+                    dev = open_hid_path(d["path"])
                 except Exception as e:
                     log(f"open failed {self.name()} {d['path']}: {e}")
                     return
