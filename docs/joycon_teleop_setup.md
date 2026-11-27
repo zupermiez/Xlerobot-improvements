@@ -52,7 +52,31 @@ XLeRobot-modified `joyconrobotics/*.py` files.
 
 ## Manual steps (can't be scripted)
 
-### Pair the Joy-Cons
+### Pair + connect the Joy-Cons (easy way)
+
+```bash
+conda activate lerobot
+python lerobot/examples/joycon_doctor.py
+```
+
+It fixes the system side first (rfkill, bluetoothd, `hid-nintendo` module,
+BlueZ `ClassicBondedOnly=false`; may ask for sudo once), then shows a live
+table and keeps trying until one left + one right Joy-Con stream input:
+reconnects paired ones, pairs any in pairing mode, removes + re-pairs on a
+stale key. Follow the on-screen hint: **press a button** to wake a paired
+Joy-Con, **hold SYNC** (tiny button on the rail between SL/SR, until the 4
+LEDs sweep) when it says so. Exits when done; `--timeout`, `--no-bonded-fix`.
+
+Failure signatures it handles (from `journalctl -u bluetooth`):
+
+| Log | Meaning | Fix |
+|---|---|---|
+| `Rejected connection from !bonded device` | BlueZ refuses unbonded HID | `ClassicBondedOnly=false` in `/etc/bluetooth/input.conf` + restart bluetooth |
+| `Permission denied (13)` | stale pairing key (Joy-Con was paired elsewhere) | remove + re-pair with SYNC held |
+| `Host is down (112)` | Joy-Con asleep | press a button |
+| connected but no `/sys/class/hidraw` Joy-Con | `hid-nintendo` not loaded | `sudo modprobe hid-nintendo` (after a kernel update: `sudo dkms autoinstall`) |
+
+### Pair the Joy-Cons (manual)
 
 1. Hold the small sync button on the Joy-Con (between SR/SL) until the
    single light starts flashing.

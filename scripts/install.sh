@@ -93,14 +93,11 @@ cat <<'EOF'
 Install steps done. Remaining steps are physical / interactive and
 can't be scripted -- see docs/joycon_teleop_setup.md for details:
 
-  1. Pair each Joy-Con over Bluetooth (sync button -> bluetoothctl
-     pair -> press L+R together to confirm).
-  2. Connect both Joy-Cons and check they stream input (retries until
-     one L + one R hold; also sets player LEDs):
+  1+2. Pair + connect both Joy-Cons. The doctor fixes the BlueZ/driver
+     setup, then pairs/reconnects until one L + one R stream input and
+     tells you when to hold the SYNC button:
        conda activate lerobot
-       python Xlerobot-improvements-examples/joycon_connect_test.py
-     (optional: sudo bash joycon-robotics/script/auto_setup_joycon.sh
-      pairs + enables BlueZ auto-reconnect)
+       python lerobot/examples/joycon_doctor.py
   3. Plug in / power on the motor control boards, then:
        ls /dev/ttyACM0 /dev/ttyACM1
        lerobot-find-port               # confirm port -> arm mapping
