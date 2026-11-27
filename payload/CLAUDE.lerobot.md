@@ -76,7 +76,7 @@ python examples/joycon_doctor.py                           # fix + pair + connec
 python examples/motor_dashboard.py                         # read-only live view of every motor register + bus stats; leave it open
 python examples/joycon_connect_test.py                     # older: reconnect already-paired Joy-Cons only
 python examples/xlerobot_power_monitor.py                  # read-only: per-bus V/mA/flags, logs dropouts to CSV
-XLEROBOT_POWER_LOG=power.csv python examples/4_...py      # same telemetry from inside any teleop run
+XLEROBOT_POWER_LOG=1 python examples/4_...py             # same telemetry from inside any teleop run
 ```
 
 Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
@@ -132,7 +132,12 @@ Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
   `python examples/bus_torque_bisect.py` is the bus debugger (auto-picks the right-arm bus):
   `--info` servo settings, `--watch` torque-off hand/cable-flex test, `--wiggle 1 2 ..` moves joints,
   post-mortem tells power loss from data loss. Every transaction is logged to
-  `bisect_logs/<time>/` (events.csv, summary.txt, info.json, kernel.log) -- read those, not just stdout.
+  `debug_logs/<time>_bus_torque_bisect/` (events.csv, console.txt, info.json, kernel.log).
+- **Every run saves itself** to `debug_logs/<time>_<script>/` in this checkout (teleop via both robot
+  classes, bisect, power monitor; `robots/xlerobot/debug_logs.py`): console.txt (all output incl. the
+  traceback), meta.json (argv, XLEROBOT_* env, outcome), power.csv with `XLEROBOT_POWER_LOG=1`.
+  `debug_logs/index.tsv` lists every run with its outcome; `XLEROBOT_NOTE="..."` labels a run.
+  Read these before asking the user to paste output.
 - `joyconrobotics` is an editable install from `../joycon-robotics/joycon-robotics`
   with XLeRobot's modified `*.py` overlaid — reinstalling it from PyPI loses that.
 

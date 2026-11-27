@@ -1,6 +1,7 @@
 """Opt-in motor power telemetry for XLeRobot (3-omniwheel and 2-wheel variants).
 
-Enable by setting XLEROBOT_POWER_LOG=<path.csv> before running any teleop script.
+Enable by setting XLEROBOT_POWER_LOG=1 before running any teleop script. The CSV goes into the
+run's folder, debug_logs/<time>_<script>/power.csv (see debug_logs.py), so runs never overwrite each other.
 Every control cycle (rate-limited to `max_hz`), each bus's Present_Voltage,
 Present_Current and Status are sync-read and appended to the CSV, one row per bus.
 When a bus stops answering, the last good readings before the dropout are logged
@@ -17,6 +18,8 @@ import os
 import time
 
 from lerobot.motors.feetech import FeetechMotorsBus
+
+from .debug_logs import start_session
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +52,11 @@ class PowerLogger:
 
     @classmethod
     def from_env(cls, buses: dict[str, FeetechMotorsBus]) -> "PowerLogger | None":
-        path = os.environ.get("XLEROBOT_POWER_LOG")
-        return cls(path, buses) if path else None
+        value = os.environ.get("XLEROBOT_POWER_LOG", "").strip()
+        if value.lower() in ("", "0", "false", "no", "off"):
+            return None
+        # Any other value (1, or an old-style file name) logs into the run folder -- no overwriting.
+        return cls(str(start_session().file("power.csv")), buses)
 
     def sample(self, force: bool = False) -> None:
         now = time.time()

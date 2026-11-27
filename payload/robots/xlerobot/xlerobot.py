@@ -33,6 +33,7 @@ from lerobot.motors.feetech import (
 
 from ..robot import Robot
 from ..utils import ensure_safe_goal_position
+from .debug_logs import start_session
 from .power_log import PowerLogger
 from .slew_limit import GoalSlewLimiter
 from .config_xlerobot import XLerobotConfig
@@ -142,7 +143,9 @@ class XLerobot(Robot):
         self.head_motors = [motor for motor in self.bus1.motors if motor.startswith("head")]
         self.base_motors = [motor for motor in self.bus2.motors if motor.startswith("base")]
         self.cameras = make_cameras_from_configs(config.cameras)
-        # Opt-in power telemetry: XLEROBOT_POWER_LOG=<file.csv> (see power_log.py).
+        # Every run is saved to debug_logs/<time>_<script>/ (console + meta) -- see debug_logs.py.
+        start_session()
+        # Opt-in power telemetry: XLEROBOT_POWER_LOG=1 -> power.csv in that folder (see power_log.py).
         self._power_log = PowerLogger.from_env({"bus1": self.bus1, "bus2": self.bus2})
         # Arm/head goal ramp (staged soft start, then a speed cap) -- see slew_limit.py.
         # Built in connect() once the final motor lists are known.

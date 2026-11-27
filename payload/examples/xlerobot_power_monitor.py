@@ -9,9 +9,9 @@ back -- with how long it had been up and the last readings before it went.
 Never writes to the motors (no torque, no motion), so it's safe to run with the
 arms limp, or while moving them by hand. It can't run at the same time as a
 teleop script (one program per serial port) -- for that, use
-XLEROBOT_POWER_LOG=<file.csv> with the teleop script instead.
+XLEROBOT_POWER_LOG=1 with the teleop script instead.
 
-    python examples/xlerobot_power_monitor.py                 # logs to power_monitor_<time>.csv
+    python examples/xlerobot_power_monitor.py                 # logs to debug_logs/<time>_xlerobot_power_monitor/
     python examples/xlerobot_power_monitor.py --csv idle.csv --hz 10
 """
 
@@ -101,9 +101,13 @@ def identify(ports: list[Port]) -> dict[str, Port]:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--csv", default=time.strftime("power_monitor_%Y%m%d_%H%M%S.csv"))
+    ap.add_argument("--csv", help="CSV path (default: power.csv in this run's debug_logs folder)")
     ap.add_argument("--hz", type=float, default=5.0, help="sample rate (default 5)")
     args = ap.parse_args()
+    from lerobot.robots.xlerobot.debug_logs import start_session
+
+    session = start_session()
+    args.csv = args.csv or str(session.file("power.csv"))
 
     ports = [Port(p) for p in PORTS]
     buses = identify(ports)

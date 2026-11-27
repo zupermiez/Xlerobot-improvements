@@ -19,15 +19,16 @@ Modes:
     python examples/bus_torque_bisect.py --ids 1 2 --wiggle 2 --note "ID3 torque off"
     python examples/bus_torque_bisect.py --port /dev/ttyACM1 --hold 40   # cross-bus test, 2nd terminal
 
-Everything is saved under bisect_logs/<date_time>/:
-  summary.txt  what was printed      events.csv  every bus transaction (time, phase, id, result,
+Every run is saved under debug_logs/<date_time>_bus_torque_bisect/ (and listed in debug_logs/index.tsv):
+  console.txt  what was printed      events.csv  every bus transaction (time, phase, id, result,
   info.json    servo settings                    latency, values, commanded goal, raw bytes on failure)
-  meta.json    args/port/note        kernel.log  kernel messages during the run (USB/serial events)
+  meta.json    args/note/outcome     kernel.log  kernel messages during the run (USB/serial events)
 
 Reply classes: ok | timeout (no bytes) | short (cut off) | checksum (full length, bits wrong) |
 low (mostly 0x00 = line pulled low) | garbage (no header) | wrong_id (another servo answered) |
 badlen | implausible (checksum passed but values impossible -> corruption that slipped through
-Feetech's 1-byte checksum) | serial (OS-level port error). The servo's own error bits in each
+Feetech's 1-byte checksum) | serial (OS-level port error). Single-sample temperature/voltage
+blips in otherwise valid replies are the servo's own sensor noise: counted as "glitches", not failures. The servo's own error bits in each
 reply (VOLT/ANGLE/HEAT/CURRENT/OVERLOAD) and the USB adapter's framing/break counters are logged too.
 
 When the bus fails, a post-mortem pings every id for 5 s and reads Torque_Enable back. Servos boot
@@ -49,7 +50,6 @@ import sys
 import time
 from collections import Counter
 from datetime import datetime
-from pathlib import Path
 
 import serial
 
@@ -154,19 +154,6 @@ def parse(raw, i, n):
     return res, None, None
 
 
-class Tee:
-    def __init__(self, path):
-        self.f, self.out = open(path, "w"), sys.stdout
-
-    def write(self, s):
-        self.out.write(s)
-        self.f.write(s.replace("\a", ""))
-
-    def flush(self):
-        self.out.flush()
-        self.f.flush()
-
-
 class EventLog:
     COLS = ["t", "phase", "id", "op", "result", "lat_ms", "err", "pos", "speed", "load_pct", "volt",
             "temp", "status", "moving", "ma", "goal", "raw"]
@@ -196,7 +183,6 @@ class Bus:
         except (serial.SerialException, OSError) as e:
             sys.exit(f"can't open {port}: {e}")
         self.ic_last = icount(self.ser.fileno())
-        self.last_temp, self.temp_jumps = {}, {}
 
     def close(self):
         try:
@@ -230,15 +216,8 @@ class Bus:
             v = {"pos": u16(d, 0), "speed": sgn(u16(d, 2), 15), "load_pct": sgn(u16(d, 4), 10) / 10,
                  "volt": d[6] / 10, "temp": d[7], "status": d[9], "moving": d[10],
                  "ma": abs(sgn(u16(d, 13), 15)) * 6.5, "err": err}
-            bad = v["pos"] > 4095 or not 4 <= v["volt"] <= 15 or v["temp"] > 100 or abs(v["load_pct"]) > 100
-            lt = self.last_temp.get(i)
-            if not bad and lt is not None and abs(v["temp"] - lt) > 8:
-                self.temp_jumps[i] = self.temp_jumps.get(i, 0) + 1
-                bad = self.temp_jumps[i] < 3  # a jump that persists 3 reads is real
-            if bad:
+            if v["pos"] > 4095 or not 4 <= v["volt"] <= 15 or v["temp"] > 100 or abs(v["load_pct"]) > 100:
                 res = "implausible"
-            else:
-                self.last_temp[i], self.temp_jumps[i] = v["temp"], 0
         vals = {k: v[k] for k in ("pos", "speed", "load_pct", "volt", "temp", "status", "moving", "ma")} if v else {}
         self.log.row(id=i, op="read", result=res, lat_ms=f"{lat:.2f}",
                      err=(v["err"] if v and v["err"] else ""), raw=raw.hex() if res != "ok" else "", **vals)
@@ -358,7 +337,7 @@ def poll(bus, ids, seconds, label, each_cycle=None, live=None, stop_when_down=Tr
     bus.log.phase = label
     t0 = time.time()
     st = {i: {"ma": 0.0, "load": 0.0, "temp": 0, "vmin": 99.0, "flags": 0, "err": 0, "fails": Counter(),
-              "lat": []} for i in ids}
+              "lat": [], "glitch": 0} for i in ids}
     last, goals, uart = {}, {}, Counter()
     streak = cycles = 0
     hot = first = None
@@ -378,14 +357,19 @@ def poll(bus, ids, seconds, label, each_cycle=None, live=None, stop_when_down=Tr
                     first = {"t": time.time() - t0, "id": i, "res": res, "goals": dict(goals),
                              "moving": {m: last.get(m) for m in goals}, "holders": port_holders(bus.port)}
                 continue
+            prev = last.get(i)
             last[i] = v
             s["lat"].append(lat)
             s["ma"], s["load"] = max(s["ma"], v["ma"]), max(s["load"], abs(v["load_pct"]))
-            s["temp"], s["vmin"] = max(s["temp"], v["temp"]), min(s["vmin"], v["volt"])
+            if prev:  # temp/volt only count when two reads in a row agree (single-sample sensor blips)
+                if abs(v["temp"] - prev["temp"]) > 4 or abs(v["volt"] - prev["volt"]) > 0.4:
+                    s["glitch"] += 1
+                temp, volt = min(v["temp"], prev["temp"]), max(v["volt"], prev["volt"])
+                s["temp"], s["vmin"] = max(s["temp"], temp), min(s["vmin"], volt)
+                if temp >= MAX_TEMP_C and not hot:
+                    hot = f"id {i} reached {temp} C after {time.time() - t0:.1f} s"
             s["flags"] |= v["status"]
             s["err"] |= v["err"] or 0
-            if v["temp"] >= MAX_TEMP_C and not hot:
-                hot = f"id {i} reached {v['temp']} C after {time.time() - t0:.1f} s"
         d = bus.uart_delta()
         uart.update(d)
         win_uart.update(d)
@@ -418,7 +402,8 @@ def poll(bus, ids, seconds, label, each_cycle=None, live=None, stop_when_down=Tr
         lt = f"{lat[len(lat) // 2]:.1f}/{lat[-1]:.1f}" if lat else "-"
         ftxt = ", ".join(f"{k} x{v}" for k, v in s["fails"].most_common()) or "none"
         print(f"    id {i:>2}: peak {s['ma']:5.0f} mA {s['load']:3.0f}%  max {s['temp']:>2} C  min {s['vmin']:4.1f} V  "
-              f"status {bits(s['flags'], STATUS):<8} err {bits(s['err'], ERRBITS):<8} lat {lt:>9} ms  fail {ftxt}")
+              f"status {bits(s['flags'], STATUS):<8} err {bits(s['err'], ERRBITS):<8} lat {lt:>9} ms  "
+              f"glitch {s['glitch']:<3} fail {ftxt}")
     if uart:
         print("    usb adapter counters: " + ", ".join(f"{k} +{v}" for k, v in uart.items()))
     if hot:
@@ -491,14 +476,18 @@ def postmortem(bus, ids, torqued, window=5.0):
     if torqued and len(lost) == len(torqued):
         print("=> every torqued servo came back with torque OFF: they rebooted -> the servos LOST POWER "
               "(supply cut / brownout on this board), not just the data line.")
+        return "post-mortem: servos LOST POWER"
     elif lost:
         print(f"=> only {lost} came back with torque OFF ({kept} kept it): those servos rebooted or tripped "
               "their own overload protection. Suspect them / their cable, not the supply.")
+        return f"post-mortem: only {lost} rebooted/tripped"
     elif kept and len(back) == len(ids):
         print("=> every servo kept torque: power stayed up, only replies were lost/garbled. "
               "Points at the data line (cable, connector, a servo jamming the bus), not the supply.")
+        return "post-mortem: power kept, data lost"
     else:
         print("=> inconclusive (some ids never answered) -- did the arm go limp (no power) or stay stiff?")
+        return f"post-mortem: inconclusive, {sorted(set(ids) - set(back))} silent {window:g} s"
 
 
 def kernel_log(since, path):
@@ -526,15 +515,18 @@ def main():
     ap.add_argument("--period", type=float, default=4.0, help="seconds per out-and-back move")
     ap.add_argument("--max-temp", type=int, default=MAX_TEMP_C, help="abort when a motor reaches this (C)")
     ap.add_argument("--note", default="", help="free text saved with the logs (what you changed / did)")
-    ap.add_argument("--log-dir", default="bisect_logs")
+    ap.add_argument("--log-dir", help="root folder for run logs (default: debug_logs/ in the lerobot checkout)")
     args = ap.parse_args()
     MAX_TEMP_C = args.max_temp
     if args.wiggle and not set(args.wiggle) <= set(args.ids):
         sys.exit("--wiggle ids must be among --ids (they need torque on)")
 
-    run_dir = Path(args.log_dir) / datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    sys.stdout = Tee(run_dir / "summary.txt")
+    if args.log_dir:
+        os.environ["XLEROBOT_DEBUG_DIR"] = args.log_dir
+    from lerobot.robots.xlerobot.debug_logs import start_session
+
+    session = start_session(note=args.note)
+    run_dir = session.dir
     log = EventLog(run_dir / "events.csv")
     t_start = time.time()
     print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {' '.join(sys.argv[1:])}" + (f"\nnote: {args.note}" if args.note else ""))
@@ -548,7 +540,7 @@ def main():
     log.phase = "info"
     info = read_info(bus, present)
     (run_dir / "info.json").write_text(json.dumps(info, indent=1))
-    (run_dir / "meta.json").write_text(json.dumps({"argv": sys.argv, "note": args.note, "port": port,
+    (run_dir / "port.json").write_text(json.dumps({"argv": sys.argv, "note": args.note, "port": port,
                                                    "by_id": by_id(port), "present": present,
                                                    "start": datetime.now().isoformat()}, indent=1))
     print_info(info, set(args.ids), full=args.info)
@@ -565,6 +557,8 @@ def main():
                   f"({', '.join(f'{v}={k}' for k, v in TAG.items())})")
             ok, rep = poll(bus, present, args.hold, "watch", live=arm, stop_when_down=False)
             hints(rep)
+            nfail = sum(sum(st["fails"].values()) for st in rep["stats"].values())
+            session.outcome = f"watch {'OK' if ok else 'FAILED'}, {nfail} failed reads"
             return
         if missing:
             print(f"ids {missing} don't answer even with torque off -- check wiring/power first")
@@ -629,11 +623,13 @@ def main():
                 time.sleep(1.0)
     except KeyboardInterrupt:
         print("\ninterrupted")
+        session.outcome = "interrupted"
     finally:
+        pm = ""
         if culprit is not None:
             for rep in reports:
                 hints(rep)
-            postmortem(bus, present, enabled)
+            pm = postmortem(bus, present, enabled)
         log.phase = "shutdown"
         for i in reversed(enabled):
             for _ in range(5):
@@ -648,17 +644,23 @@ def main():
         print("\nkernel USB/serial messages during the run: " + ("none" if not kl else "\n  " + "\n  ".join(kl)))
 
         print()
-        if args.info or args.watch:
+        if args.info:
+            session.outcome = "info"
+        elif args.watch:
             pass
         elif culprit is None and enabled:
+            session.outcome = f"no failure, held {enabled}" + (f", moved {args.wiggle}" if args.wiggle else "")
             print(f"=> all of {enabled} held torque without the bus failing. The fault needs motion or "
                   f"another bus's activity -- try --wiggle, or test longer with --hold 30.")
         elif isinstance(culprit, str) and culprit.startswith("wiggle"):
+            session.outcome = f"FAILED moving {culprit[7:]}; {pm}"
             print(f"=> this bus failed while {culprit[7:]} was moving (held torque was fine). Repeat with just "
                   f"that id to confirm; if every id fails as soon as it moves, suspect the supply, not a servo.")
         elif culprit == "wheels":
+            session.outcome = f"FAILED on wheel writes; {pm}"
             print("=> bus failed while writing wheel velocities: check wheel servos 9/10 and their cables.")
-        else:
+        elif culprit is not None:
+            session.outcome = f"FAILED after torque-on of id {culprit}; {pm}"
             print(f"=> bus failed right after torque-on of id {culprit}. Suspect that servo or the cable "
                   f"into/out of it. Retry with --ids {culprit} alone to confirm, then swap that servo/cable.")
         print(f"logs: {run_dir.resolve()}")

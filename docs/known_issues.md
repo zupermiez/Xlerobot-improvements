@@ -127,7 +127,7 @@ error flags (VOLT, SENSOR, TEMP, CURRENT, OVERLOAD).
   every motor, prints per-bus V / total mA / flags each second, writes a CSV,
   and prints an event with uptime and last readings when a bus goes silent.
   Run it idle to catch a power bank's low-load auto-off.
-- `XLEROBOT_POWER_LOG=power.csv python examples/<teleop>.py` -- same
+- `XLEROBOT_POWER_LOG=1 python examples/<teleop>.py` -- same
   telemetry (~20 Hz) from inside the robot class during teleop; logs the
   last good reading before a dropout.
 
@@ -209,6 +209,16 @@ with `XLEROBOT_POWER_LOG`. Investigation stopped here; this is the state.
   data through, so V/C values from a failing bus aren't trustworthy.
 - Not established: whether it's a cable/connector around ID 2-ID 3-ID 4, the ID 3 servo
   itself, or motor current disturbing the data line (e.g. a bad ground in the chain).
+
+**Cable-flex watch, torque off (measured, 23:33 and 23:39):**
+- `bus_torque_bisect.py --watch`: 120 s of the user flexing/pressing the right-arm cables (the arm
+  wasn't moved on purpose, but joints 1-4 shifted 190-640 ticks at 68-83 s), then 60 s left alone.
+  About 12,000 cycles over IDs 1-6 with **zero communication failures**. So with no motor powered,
+  flexing the cables doesn't break the bus.
+- Single-sample temperature (up to +11 C) and voltage (down to 10.7 V) blips appear in valid,
+  checksummed replies, only on IDs 4-6, never on two ids at once. Most likely the servos' own ADC
+  noise, not supply events. Not verified.
+- Logs: `debug_logs/20261127_233323_bus_torque_bisect`, `..._233917_...` in the lerobot checkout.
 
 **Next tests, if picked up again:**
 - `bus_torque_bisect.py --watch --hold 120`: torque off. Move the arm by hand and flex
