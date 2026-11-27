@@ -330,9 +330,11 @@ class XLerobot2Wheels(Robot):
             self.bus2.write("Operating_Mode", name, OperatingMode.VELOCITY.value)
         
         
-        self.bus1.enable_torque()
+        # Retry: a status packet is occasionally lost as a neighbouring servo energizes,
+        # and the upstream default (1 try) aborts the whole connect on that.
+        self.bus1.enable_torque(num_retry=3)
         # Wheel motors (velocity mode) don't support Lock register — enable torque for arm motors only
-        self.bus2.enable_torque(self.right_arm_motors)
+        self.bus2.enable_torque(self.right_arm_motors, num_retry=3)
         
 
     def setup_motors(self) -> None:
