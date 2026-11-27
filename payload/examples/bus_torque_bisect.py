@@ -16,8 +16,17 @@ Usage (close teleop/dashboard first -- one process per port):
 Cross-bus test (does motion on one board break the other?), two terminals:
     python examples/bus_torque_bisect.py --port /dev/ttyACM0 --hold 40              # watch the wheel bus
     python examples/bus_torque_bisect.py --port /dev/ttyACM1 --ids 1 2 3 4 5 6 --wiggle 2 --hold 20
---wiggle ID: after all --ids hold torque, swing that motor +-amp ticks around
-where it is (slow sine, 4 s period) for --hold seconds while the bus is watched.
+--wiggle ID [ID ...]: after all --ids hold torque, move each listed motor in
+turn (--together: all at once) up to --amp ticks away from where it rests and back
+(slow, 4 s period, always toward mid-range so it never drives into an end stop),
+--hold seconds each, while the bus is watched. Mimics teleop's first arm motion:
+    python examples/bus_torque_bisect.py --port /dev/ttyACM0 --hold 8 --wiggle 1 2 3 4 5 6
+
+When the bus fails, a post-mortem pings every id for 5 s and reads Torque_Enable
+back from the ones that answer. Servos boot with torque OFF, so:
+  every torqued motor comes back with torque off -> they all lost power (supply/brownout)
+  they come back with torque still on           -> they kept power, only the data was lost
+  only one comes back off                       -> that servo rebooted or tripped its own protection
 
 The arm should be resting in a pose it can hold. When torque comes off at the
 end it goes limp and may sag under gravity.
@@ -33,6 +42,7 @@ import serial
 
 BAUD = 1_000_000
 ADDR_TORQUE, ADDR_GOAL, ADDR_GOAL_VEL, ADDR_PRESENT = 40, 42, 46, 56
+MID = 2048  # calibration puts every joint's mid-range here
 LIVE_LEN = 15  # 56..70: pos, speed, load, volt, temp, regwrite, status, moving, -, -, current
 STATUS = {0: "VOLT", 1: "SENSOR", 2: "TEMP", 3: "CURRENT", 4: "ANGLE", 5: "OVERLOAD"}
 RESULT = {scs.COMM_RX_TIMEOUT: "timeout", scs.COMM_RX_CORRUPT: "CORRUPT", scs.COMM_TX_FAIL: "tx fail"}
@@ -68,6 +78,13 @@ class Bus:
         cur = -(cur & 0x7FFF) if cur & 0x8000 else cur
         return {"pos": u16(data, 0), "volt": data[6] / 10, "temp": data[7], "status": data[9],
                 "ma": abs(cur) * 6.5}, None
+
+    def read1(self, i, addr):
+        try:
+            v, res, _ = self.pk.read1ByteTxRx(self.ph, i, addr)
+        except serial.SerialException:
+            return None
+        return v if res == scs.COMM_SUCCESS else None
 
     def write1(self, i, addr, val):
         return self.pk.write1ByteTxRx(self.ph, i, addr, val)[0] == scs.COMM_SUCCESS
@@ -131,6 +148,39 @@ def poll(bus, ids, seconds, label, each_cycle=None):
     return ok
 
 
+def postmortem(bus, ids, torqued, window=5.0):
+    """Right after a failure: who answers again, how soon, and did they keep torque (= kept power)?"""
+    print(f"\npost-mortem: pinging {ids} for {window:g} s ...")
+    t0, back = time.time(), {}
+    while time.time() - t0 < window and len(back) < len(ids):
+        for i in ids:
+            if i not in back and bus.ping(i):
+                back[i] = time.time() - t0
+        time.sleep(0.02)
+    torque = {i: bus.read1(i, ADDR_TORQUE) for i in back}
+    for i in ids:
+        if i not in back:
+            print(f"    id {i:>2}: no answer in {window:g} s")
+            continue
+        d, _ = bus.live(i)
+        extra = f"  {d['volt']:4.1f} V  {d['temp']} C  flags {flags(d['status'])}" if d else ""
+        tq = {None: "torque ?", 0: "torque OFF", 1: "torque on"}.get(torque[i], f"torque={torque[i]}")
+        print(f"    id {i:>2}: answers after {back[i]:.2f} s  {tq + (' (was on)' if i in torqued else ''):<22}{extra}")
+    lost = [i for i in torqued if torque.get(i) == 0]
+    kept = [i for i in torqued if torque.get(i) == 1]
+    if torqued and len(lost) == len(torqued):
+        print("=> every torqued servo came back with torque OFF: they rebooted -> the servos LOST POWER "
+              "(supply cut / brownout on this board), not just the data line.")
+    elif lost:
+        print(f"=> only {lost} came back with torque OFF ({kept} kept it): those servos rebooted or tripped "
+              "their own overload protection. Suspect them / their cable, not the supply.")
+    elif kept and len(back) == len(ids):
+        print("=> every servo kept torque: power stayed up, only replies were lost/garbled. "
+              "Points at the data line (cable, connector, a servo jamming the bus), not the supply.")
+    else:
+        print("=> inconclusive (some ids never answered again) -- note whether the arm went limp.")
+
+
 def main():
     global MAX_TEMP_C
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -138,14 +188,15 @@ def main():
     ap.add_argument("--ids", type=int, nargs="+", default=[1, 2, 3, 4, 5, 6], help="arm ids, in torque-on order")
     ap.add_argument("--hold", type=float, default=4.0, help="seconds to watch after each torque-on")
     ap.add_argument("--with-wheels", action="store_true", help="finally stream Goal_Velocity=0 to ids 9/10")
-    ap.add_argument("--wiggle", type=int, help="finally swing this motor slowly while watching the bus")
+    ap.add_argument("--wiggle", type=int, nargs="+", help="finally move these motors (in turn) while watching")
+    ap.add_argument("--together", action="store_true", help="move all --wiggle motors at once")
     ap.add_argument("--amp", type=int, default=300, help="wiggle amplitude in ticks (300 ~ 26 deg)")
     ap.add_argument("--max-temp", type=int, default=MAX_TEMP_C, help="abort when a motor reaches this (C)")
     args = ap.parse_args()
     MAX_TEMP_C = args.max_temp
 
-    if args.wiggle is not None and args.wiggle not in args.ids:
-        sys.exit("--wiggle id must be one of --ids (it needs torque on)")
+    if args.wiggle and not set(args.wiggle) <= set(args.ids):
+        sys.exit("--wiggle ids must be among --ids (they need torque on)")
     port = args.port or find_port()
     bus = Bus(port)
     time.sleep(1.0)  # motor_dashboard.py releases a port within 0.5 s of another process opening it
@@ -192,21 +243,32 @@ def main():
             if wfail or not ok:
                 culprit = "wheels"
                 print(f"  wheel write failures: {wfail}")
-        if culprit is None and args.wiggle is not None:
+        if culprit is None and args.wiggle:
             import math
-            w, c0, t0 = args.wiggle, hold_pos[args.wiggle], time.time()
 
-            def swing():
-                bus.write2(w, ADDR_GOAL, int(c0 + args.amp * math.sin(2 * math.pi * (time.time() - t0) / 4)))
+            for movers in [args.wiggle] if args.together else [[w] for w in args.wiggle]:
+                t0 = time.time()
+                # One-sided, toward mid-range: a joint resting on its end stop never gets driven into it.
+                sign = {w: (1 if hold_pos[w] < MID else -1) for w in movers}
 
-            print(f"\nwiggling id {w} +-{args.amp} ticks around {c0} for {args.hold:g} s:")
-            if not poll(bus, present, args.hold, f"wiggle id {w}", swing):
-                culprit = f"wiggle {w}"
-            bus.write2(w, ADDR_GOAL, c0)
-            time.sleep(1.0)
+                def swing(movers=movers, t0=t0, sign=sign):
+                    k = args.amp * (1 - math.cos(2 * math.pi * (time.time() - t0) / 4)) / 2
+                    for w in movers:
+                        bus.write2(w, ADDR_GOAL, int(hold_pos[w] + sign[w] * k))
+
+                desc = ", ".join(f"id {w} {hold_pos[w]}->{hold_pos[w] + sign[w] * args.amp}" for w in movers)
+                print(f"\nmoving {desc} and back, {args.hold:g} s:")
+                if not poll(bus, present, args.hold, f"move {movers}", swing):
+                    culprit = f"wiggle {movers}"
+                    break
+                for w in movers:
+                    bus.write2(w, ADDR_GOAL, hold_pos[w])
+                time.sleep(1.0)
     except KeyboardInterrupt:
         print("\ninterrupted")
     finally:
+        if culprit is not None:
+            postmortem(bus, present, enabled)
         for i in reversed(enabled):
             for _ in range(5):
                 if bus.write1(i, ADDR_TORQUE, 0):
@@ -221,7 +283,8 @@ def main():
         print(f"=> all of {enabled} held torque without the bus failing. The fault needs motion or "
               f"another bus's activity -- rerun teleop with the power log, or test longer with --hold 30.")
     elif isinstance(culprit, str) and culprit.startswith("wiggle"):
-        print("=> this bus failed while one of its own motors was moving (held torque was fine).")
+        print(f"=> this bus failed while {culprit[7:]} was moving (held torque was fine). Repeat with just "
+              f"that id to confirm; if every id fails as soon as it moves, suspect the supply, not a servo.")
     elif culprit == "wheels":
         print("=> bus failed while writing wheel velocities: check wheel servos 9/10 and their cables.")
     else:

@@ -45,9 +45,19 @@ def _env_speed(name: str, default: float) -> float | None:
 
 
 class GoalSlewLimiter:
-    def __init__(self, groups: list[list[str]], startup_speed: float | None, max_speed: float | None):
-        """groups: action keys (e.g. 'left_arm_elbow_flex.pos'), in the order they ramp at startup."""
-        self.groups = [list(g) for g in groups if g]
+    def __init__(
+        self,
+        groups: list[list[str]],
+        startup_speed: float | None,
+        max_speed: float | None,
+        labels: list[str] | None = None,
+    ):
+        """groups: action keys (e.g. 'left_arm_elbow_flex.pos'), in the order they ramp at startup.
+        labels: a name per group for the log ("left arm + head", ...)."""
+        labels = labels or [f"group {i + 1}" for i in range(len(groups))]
+        kept = [(list(g), lab) for g, lab in zip(groups, labels, strict=False) if g]
+        self.groups = [g for g, _ in kept]
+        self.labels = [lab for _, lab in kept]
         self.startup_speed = startup_speed
         self.max_speed = max_speed
         self.goal: dict[str, float] = {}
@@ -60,6 +70,8 @@ class GoalSlewLimiter:
         """left: left arm + head action keys, right: right arm action keys."""
         order = os.environ.get("XLEROBOT_STARTUP_ORDER", "left").strip().lower()
         orders = {"left": [left, right], "right": [right, left], "together": [left + right]}
+        names = {"left": ["left arm + head", "right arm"], "right": ["right arm", "left arm + head"],
+                 "together": ["both arms + head"]}
         if order not in orders:
             logger.warning(f"XLEROBOT_STARTUP_ORDER={order!r} unknown (left/right/together), using 'left'")
             order = "left"
@@ -68,6 +80,7 @@ class GoalSlewLimiter:
             orders[order],
             startup_speed=_env_speed("XLEROBOT_STARTUP_SPEED", 30.0),
             max_speed=_env_speed("XLEROBOT_ARM_MAX_SPEED", 90.0),
+            labels=names[order],
         )
 
     @property
@@ -112,6 +125,7 @@ class GoalSlewLimiter:
         if self.in_startup:
             if self.stage_t0 is None:
                 self.stage_t0 = now
+                self._log_stage_start()
             group = self.groups[self.stage]
             # Judged only on calls that command this group: scripts often send one arm per
             # call (left, then right), and a right-only call must not count as "left arrived".
@@ -125,5 +139,12 @@ class GoalSlewLimiter:
     def _next_stage(self, now: float) -> None:
         self.stage += 1
         self.stage_t0 = now
-        if not self.in_startup:
+        if self.in_startup:
+            self._log_stage_start()
+        else:
             logger.warning("Soft start done -- arms at full teleop speed.")
+
+    def _log_stage_start(self) -> None:
+        # Logged so a crash can be placed: "died right after 'right arm' started" vs mid-ramp.
+        logger.warning(f"Soft start: {self.labels[self.stage]} now moving "
+                       f"(stage {self.stage + 1}/{len(self.groups)})")
