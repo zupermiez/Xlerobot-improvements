@@ -8,6 +8,7 @@ PYTHONPATH=src python -m lerobot.robots.xlerobot_2wheels.xlerobot_2wheels_host -
 PYTHONPATH=src python -m examples.xlerobot_2wheels.teleoperate_Keyboard
 '''
 
+import os
 import time
 import numpy as np
 import math
@@ -495,7 +496,19 @@ def main():
     # robot = XLerobot2WheelsClient(robot_config)    
 
     # For local/wired connection
-    robot_config = XLerobot2WheelsConfig(id=robot_name)
+    # Set XLEROBOT_ID to use a different robot id (e.g. a second arm pair) so its
+    # calibration doesn't overwrite the first pair's.
+    # Set XLEROBOT_SKIP_MISSING_MOTORS=1 to tolerate a head/base motor that doesn't
+    # respond (partial build) instead of crashing on connect.
+    # Set XLEROBOT_DISABLE_HEAD=1 / XLEROBOT_DISABLE_BASE=1 to proactively skip the
+    # head/base even if they DO respond, and skip calibrating them.
+    # See docs/known_issues.md in Xlerobot-improvements.
+    robot_config = XLerobot2WheelsConfig(
+        id=os.environ.get("XLEROBOT_ID", robot_name),
+        skip_missing_motors=os.environ.get("XLEROBOT_SKIP_MISSING_MOTORS") == "1",
+        disable_head=os.environ.get("XLEROBOT_DISABLE_HEAD") == "1",
+        disable_base=os.environ.get("XLEROBOT_DISABLE_BASE") == "1",
+    )
     robot = XLerobot2Wheels(robot_config)
     
     try:

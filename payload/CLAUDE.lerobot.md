@@ -9,8 +9,10 @@ Upstream [huggingface/lerobot](https://github.com/huggingface/lerobot)
 env `lerobot` (python 3.10), with **XLeRobot** files layered on top that
 are *not* upstream:
 
-- `src/lerobot/robots/xlerobot/` — 3-omniwheel XLeRobot (head-motor soft-fail patch)
+- `src/lerobot/robots/xlerobot/` — 3-omniwheel XLeRobot
 - `src/lerobot/robots/xlerobot_2wheels/` — 2-wheel differential-drive variant
+  (both carry the same robustness patches: head soft-fail, `skip_missing_motors`,
+  `disable_head`/`disable_base`, torque-enable retry — keep them in sync)
 - `src/lerobot/robots/xlerobot_mecanum/` — mecanum variant (stock XLeRobot, unused)
 - `src/lerobot/model/SO101Robot.py` — analytical IK used by the teleop examples
 - `examples/[0-8]_*.py`, `examples/joycon_*.py` — XLeRobot teleop scripts
@@ -102,12 +104,18 @@ Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
 - **`hid-nintendo` is a DKMS module** — rebuild after a kernel update
   (`sudo dkms autoinstall`) or Joy-Cons won't show up.
 - **Serial permissions:** user must be in the `dialout` group.
-- **Head motors 7/8 flaky** → already soft-failed in `xlerobot/xlerobot.py`;
+- **Head motors 7/8 flaky** → already soft-failed in both robot classes;
   see `docs/known_issues.md` in Xlerobot-improvements before debugging a crash.
-- **2-wheel base:** wheel motors are in velocity mode and don't support the
-  Lock register, so `configure()` enables torque on the right-arm motors only
-  on bus2; upstream XLeRobot also configured bus2 twice and never bus1 — both
-  fixed in this checkout's `xlerobot_2wheels.py`.
+- **Partial build / motor not wanted:** env vars `XLEROBOT_SKIP_MISSING_MOTORS=1`,
+  `XLEROBOT_DISABLE_HEAD=1`, `XLEROBOT_DISABLE_BASE=1`, `XLEROBOT_ID=<id>` work in
+  the 4_/7_ teleop scripts of both variants. Arm motors are never skippable.
+- **`Failed to write 'Torque_Enable' ... no status packet`** on connect: a servo
+  dropped a reply as its neighbour energized; `configure()` now retries 3×. If it
+  still fails on the same ID every time, check the cable into that motor.
+- **Wheel motors** are in velocity mode and don't support the Lock register, so
+  `configure()` enables torque on the right-arm motors only on bus2 (both
+  variants); upstream 2-wheel XLeRobot also configured bus2 twice and never
+  bus1 — fixed in this checkout's `xlerobot_2wheels.py`.
 - `joyconrobotics` is an editable install from `../joycon-robotics/joycon-robotics`
   with XLeRobot's modified `*.py` overlaid — reinstalling it from PyPI loses that.
 

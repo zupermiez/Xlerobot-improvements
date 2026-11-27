@@ -12,7 +12,8 @@ killing the whole teleop script over the head pan/tilt motors — the
 least critical joints (last in the daisy-chain on `bus1`, sharing the
 bus with the left arm).
 
-**Fix applied** in `payload/robots/xlerobot/xlerobot.py`: reads/writes
+**Fix applied** in `payload/robots/xlerobot/xlerobot.py` and
+`payload/robots/xlerobot_2wheels/xlerobot_2wheels.py`: reads/writes
 to the head motors go through `_read_head_pos_soft()` / a try/except
 around the head `sync_write`, which catch `ConnectionError`, log a
 warning, and fall back to the last known-good head position (or hold
@@ -58,27 +59,56 @@ for port in ["/dev/ttyACM0", "/dev/ttyACM1"]:
     print(port, FeetechMotorsBus.scan_port(port))
 ```
 
-**Fix applied:** `XLerobotConfig.skip_missing_motors` (default `False`).
+(On the 2-wheel variant the wheels are ids `9`/`10` on `bus2`, so ids `7`/`8`
+there mean the head on `bus1`.)
+
+**Fix applied:** `skip_missing_motors` (default `False`) on both
+`XLerobotConfig` and `XLerobot2WheelsConfig`.
 When `True`, a motor-check failure during `connect()` drops just the
-unresponsive motor IDs (logged loudly per motor) instead of aborting —
+unresponsive head/base motor IDs (logged loudly per motor) instead of aborting —
 the rest of the robot still connects. `get_observation`/`send_action`/
 `stop_base` degrade gracefully: a fully/partially missing head returns
 no head observation and skips head writes; a base with fewer than all
-three wheels reports zero velocity and skips base writes entirely
-(partial wheel kinematics isn't meaningful). Left/right arms are never
-droppable this way — a missing arm motor still hard-fails, since that's
-safety/motion-critical.
+its wheels (3 omni / 2 differential) reports zero velocity and skips base
+writes entirely (partial wheel kinematics isn't meaningful). Left/right
+arms are never droppable this way — a missing arm motor still hard-fails,
+since that's safety/motion-critical. (Before Nov 2026 the code didn't
+actually enforce this and would drop a missing arm motor too, crashing
+teleop later with a `KeyError`; it now re-raises the original error.)
 
-Enable it via env var in the shipped example scripts without editing
-code:
+`disable_head` / `disable_base` (same configs) skip the head/base up front
+even if they respond — no handshake expectation, no calibration prompt.
+
+Enable via env vars in the shipped `4_`/`7_` example scripts of both
+variants without editing code (`XLEROBOT_ID=<id>` overrides the robot id too):
 ```bash
 XLEROBOT_SKIP_MISSING_MOTORS=1 python payload/examples/7_xlerobot_teleop_joycon.py
+XLEROBOT_DISABLE_HEAD=1 python payload/examples/7_xlerobot_2wheels_teleop_joycon.py
 ```
 or directly: `XLerobotConfig(id="my_xlerobot", skip_missing_motors=True)`.
 
 This masks a real mismatch rather than fixing it — if you actually want
 the base working, the wheel motors need re-numbering to match the
 config (7/8/9) via the motor setup routine, not just skipping.
+
+## `Failed to write 'Torque_Enable' on id_=N ... There is no status packet!` on connect
+
+**Symptom** (after the calibration prompt, before teleop starts):
+```
+[MAIN] Failed to connect to robot: Failed to write 'Torque_Enable' on id_=2 with '1' after 1 tries. [TxRxResult] There is no status packet!
+```
+Seen on the 2-wheel robot with right-arm id 2 right after id 1 energized:
+all motors pinged fine with healthy voltage (~12 V) straight afterwards.
+It's a single dropped reply, and upstream `enable_torque()` defaults to
+one try, so it aborted the whole connect.
+
+**Fix applied** in both robot classes: `configure()` calls
+`enable_torque(..., num_retry=3)`. If it still fails on the **same id
+every run**, that's not random — check the daisy-chain cable/connector
+going into that motor (it drops packets when the upstream motor starts
+drawing current). To see which motors answer and their torque state,
+ping ids 1–12 on each port with `scservo_sdk` (`ping`, then read address
+62 = voltage, 40 = Torque_Enable).
 
 ## `software/src/robots/xlerobot*` showing as deleted in the main Xlerobot repo
 
@@ -118,7 +148,8 @@ both fixed in `payload/robots/xlerobot_2wheels/xlerobot_2wheels.py`:
   `bus1` (left arm + head). Now configures `bus1` and `bus2`.
 - `self.bus2.enable_torque()` also tried to set the Lock register on the
   wheel motors, which run in velocity mode and don't support it. Torque
-  is now enabled for the right-arm motors only on `bus2`.
+  is now enabled for the right-arm motors only on `bus2` (also applied to
+  the 3-omniwheel `xlerobot.py`, whose wheels are configured the same way).
 
 The 2-wheel class and its examples import `precise_sleep` from
 `lerobot.utils.robot_utils`, which lerobot <=0.4.1 doesn't have —

@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import logging
+import re
 import time
 from functools import cached_property
 from itertools import chain
@@ -59,6 +60,10 @@ class XLerobot2Wheels(Robot):
             {"linear": 0.3, "angular": 90},  # fast
         ]
         self.speed_index = 0  # Start at slow
+        # Last known-good head positions, used as a fallback when the head motors
+        # (ids 7/8, sharing bus1 with the left arm) drop a sync_read/sync_write so a
+        # flaky connection doesn't crash the whole teleop loop over a non-critical joint.
+        self._last_head_pos: dict[str, float] = {}
         norm_mode_body = MotorNormMode.DEGREES if config.use_degrees else MotorNormMode.RANGE_M100_100
         if self.calibration.get("left_arm_shoulder_pan") is not None:
             calibration1 = {
@@ -119,6 +124,11 @@ class XLerobot2Wheels(Robot):
             },
             calibration=calibration2,
         )
+        if config.disable_head:
+            self._drop_motors(self.bus1, ["head_motor_1", "head_motor_2"])
+        if config.disable_base:
+            self._drop_motors(self.bus2, ["base_left_wheel", "base_right_wheel"])
+
         self.left_arm_motors = [motor for motor in self.bus1.motors if motor.startswith("left_arm")]
         self.right_arm_motors = [motor for motor in self.bus2.motors if motor.startswith("right_arm")]
         self.head_motors = [motor for motor in self.bus1.motors if motor.startswith("head")]
@@ -169,13 +179,63 @@ class XLerobot2Wheels(Robot):
             cam.is_connected for cam in self.cameras.values()
         )
 
+    @staticmethod
+    def _drop_motors(bus: FeetechMotorsBus, names: list[str]) -> None:
+        """Remove motors from a bus's active set.
+
+        `MotorsBus.ids`/`.models`/`._has_different_ctrl_tables` are `@cached_property`s
+        computed once from `bus.motors` and cached on first access (which happens as
+        early as the bus's own `__init__`). Popping from `bus.motors` alone leaves those
+        stale, so later handshakes/reads/writes keep using the pre-removal id list --
+        clear the cache too so it recomputes from the now-pruned motor set.
+        """
+        for name in names:
+            bus.motors.pop(name, None)
+        for cached_attr in ("ids", "models", "_has_different_ctrl_tables"):
+            bus.__dict__.pop(cached_attr, None)
+
+    def _connect_bus_tolerant(self, bus: FeetechMotorsBus) -> None:
+        """Connect a bus; if config.skip_missing_motors is set, a motor-check failure
+        drops the unresponsive head/base motors instead of aborting the whole connection.
+        A missing arm motor still raises -- arms are motion/safety-critical."""
+        try:
+            bus.connect()
+        except RuntimeError as e:
+            if not self.config.skip_missing_motors:
+                raise
+            # Only handle the "missing motor" case -- a motor that responds with the
+            # wrong model number indicates real miswiring, not an absent/optional part,
+            # so that still raises.
+            missing_ids = {int(m) for m in re.findall(r"-\s+(\d+)\s+\(expected model", str(e))}
+            if not missing_ids:
+                raise
+            missing_names = [name for name, motor in bus.motors.items() if motor.id in missing_ids]
+            if any("_arm_" in name for name in missing_names):
+                raise
+            # bus.connect() already opened the port before the handshake failed, so the
+            # port itself is usable -- just drop the unresponsive motors and finish setup.
+            for name in missing_names:
+                logger.warning(
+                    f"{self}: motor '{name}' (id {bus.motors[name].id}) not found on {bus.port} -- "
+                    f"skipping (skip_missing_motors=True). It will be absent from "
+                    f"observations/actions for this session."
+                )
+            self._drop_motors(bus, missing_names)
+            bus.set_timeout()
+
     def connect(self, calibrate: bool = True) -> None:
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
 
-        self.bus1.connect()
-        self.bus2.connect()
-        
+        self._connect_bus_tolerant(self.bus1)
+        self._connect_bus_tolerant(self.bus2)
+
+        # Motor dicts may have shrunk above -- refresh the derived per-group name lists.
+        self.left_arm_motors = [motor for motor in self.bus1.motors if motor.startswith("left_arm")]
+        self.right_arm_motors = [motor for motor in self.bus2.motors if motor.startswith("right_arm")]
+        self.head_motors = [motor for motor in self.bus1.motors if motor.startswith("head")]
+        self.base_motors = [motor for motor in self.bus2.motors if motor.startswith("base")]
+
         # Check if calibration file exists and ask user if they want to restore it
         if self.calibration_fpath.is_file():
             logger.info(f"Calibration file found at {self.calibration_fpath}")
@@ -222,17 +282,18 @@ class XLerobot2Wheels(Robot):
         logger.info(f"\nRunning calibration of {self}")
         ## calib left motors
         left_motors = self.left_arm_motors + self.head_motors
+        left_label = "left arm and head motors" if self.head_motors else "left arm motors"
         self.bus1.disable_torque()
         for name in left_motors:
             self.bus1.write("Operating_Mode", name, OperatingMode.POSITION.value)
         input(
-            "Move left arm and head motors to the middle of their range of motion and press ENTER...."
+            f"Move {left_label} to the middle of their range of motion and press ENTER...."
         )
         homing_offsets = self.bus1.set_half_turn_homings(left_motors)
         homing_offsets.update(dict.fromkeys(self.right_arm_motors + self.base_motors, 0))
-        
+
         print(
-            f"Move all left arm and head joints sequentially through their "
+            f"Move all {left_label.replace('motors', 'joints')} sequentially through their "
             "entire ranges of motion.\nRecording positions. Press ENTER to stop..."
         )
         range_mins, range_maxes = self.bus1.record_ranges_of_motion(left_motors)
@@ -506,6 +567,43 @@ class XLerobot2Wheels(Robot):
             "theta.vel": theta_cmd,
         }
 
+    def _read_head_pos_soft(self) -> dict[str, float]:
+        """Read head motor (ids 7/8) positions, tolerating a flaky bus.
+
+        The head pan/tilt joints share bus1 with the left arm but are non-critical
+        for teleop, so a dropped sync_read here shouldn't kill the whole session.
+        Falls back to the last known-good reading (or 0.0 the very first time).
+        Returns {} if the head motors were dropped entirely (skip_missing_motors / disable_head).
+        """
+        if not self.head_motors:
+            return {}
+        try:
+            head_pos = self.bus1.sync_read("Present_Position", self.head_motors)
+            self._last_head_pos = head_pos
+            return head_pos
+        except ConnectionError as e:
+            logger.warning(f"{self}: head motors (ids 7/8) unreachable, holding last position: {e}")
+            return self._last_head_pos or dict.fromkeys(self.head_motors, 0.0)
+
+    def _read_base_vel_soft(self) -> dict[str, float]:
+        """Read base wheel velocities, tolerating a partial/missing mobile base.
+
+        Requires both wheels to compute a meaningful body velocity; if either is
+        missing (skip_missing_motors / disable_base) or unreachable this cycle,
+        reports zero velocity instead of raising.
+        """
+        if len(self.base_motors) < 2:
+            return {"x.vel": 0.0, "theta.vel": 0.0}
+        try:
+            base_wheel_vel = self.bus2.sync_read("Present_Velocity", self.base_motors)
+        except ConnectionError as e:
+            logger.warning(f"{self}: base wheels unreachable, reporting zero velocity: {e}")
+            return {"x.vel": 0.0, "theta.vel": 0.0}
+        return self._wheel_raw_to_body(
+            base_wheel_vel["base_left_wheel"],
+            base_wheel_vel["base_right_wheel"],
+        )
+
     def get_observation(self) -> dict[str, Any]:
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
@@ -514,14 +612,9 @@ class XLerobot2Wheels(Robot):
         start = time.perf_counter()
         left_arm_pos = self.bus1.sync_read("Present_Position", self.left_arm_motors)
         right_arm_pos = self.bus2.sync_read("Present_Position", self.right_arm_motors)
-        head_pos = self.bus1.sync_read("Present_Position", self.head_motors)
-        base_wheel_vel = self.bus2.sync_read("Present_Velocity", self.base_motors)
-        
-        base_vel = self._wheel_raw_to_body(
-            base_wheel_vel["base_left_wheel"],
-            base_wheel_vel["base_right_wheel"],
-        )
-        
+        head_pos = self._read_head_pos_soft()
+        base_vel = self._read_base_vel_soft()
+
         left_arm_state = {f"{k}.pos": v for k, v in left_arm_pos.items()}
         right_arm_state = {f"{k}.pos": v for k, v in right_arm_pos.items()}
         head_state = {f"{k}.pos": v for k, v in head_pos.items()}
@@ -559,18 +652,26 @@ class XLerobot2Wheels(Robot):
         left_arm_pos = {k: v for k, v in action.items() if k.startswith("left_arm_") and k.endswith(".pos")}
         right_arm_pos = {k: v for k, v in action.items() if k.startswith("right_arm_") and k.endswith(".pos")}
         head_pos = {k: v for k, v in action.items() if k.startswith("head_") and k.endswith(".pos")}
+        # Drop any head target the caller still sends if head motors were skipped
+        # (skip_missing_motors / disable_head) -- there's nothing to write it to.
+        head_pos = {k: v for k, v in head_pos.items() if k.replace(".pos", "") in self.head_motors}
         base_goal_vel = {k: v for k, v in action.items() if k.endswith(".vel")}
-        base_wheel_goal_vel = self._body_to_wheel_raw(
-            base_goal_vel.get("x.vel", 0.0),
-            base_goal_vel.get("theta.vel", 0.0),
-        )
+        # Differential drive needs both wheels; driving just one would only spin the
+        # robot in place, so skip the base entirely if it's partial/missing.
+        if len(self.base_motors) == 2:
+            base_wheel_goal_vel = self._body_to_wheel_raw(
+                base_goal_vel.get("x.vel", 0.0),
+                base_goal_vel.get("theta.vel", 0.0),
+            )
+        else:
+            base_wheel_goal_vel = {}
         
         
         if self.config.max_relative_target is not None:
             # Read present positions for left arm, right arm, and head
             present_pos_left = self.bus1.sync_read("Present_Position", self.left_arm_motors)
             present_pos_right = self.bus2.sync_read("Present_Position", self.right_arm_motors)
-            present_pos_head = self.bus1.sync_read("Present_Position", self.head_motors)
+            present_pos_head = self._read_head_pos_soft()
 
             # Combine all present positions
             present_pos = {**present_pos_left, **present_pos_right, **present_pos_head}
@@ -596,7 +697,10 @@ class XLerobot2Wheels(Robot):
         if right_arm_pos_raw:
             self.bus2.sync_write("Goal_Position", right_arm_pos_raw)
         if head_pos_raw:
-            self.bus1.sync_write("Goal_Position", head_pos_raw)
+            try:
+                self.bus1.sync_write("Goal_Position", head_pos_raw)
+            except ConnectionError as e:
+                logger.warning(f"{self}: head motors (ids 7/8) unreachable, skipping head move: {e}")
         if base_wheel_goal_vel:
             self.bus2.sync_write("Goal_Velocity", base_wheel_goal_vel)
         return {
@@ -607,6 +711,8 @@ class XLerobot2Wheels(Robot):
         }
 
     def stop_base(self):
+        if not self.base_motors:
+            return
         self.bus2.sync_write("Goal_Velocity", dict.fromkeys(self.base_motors, 0), num_retry=5)
         logger.info("Base motors stopped")
 

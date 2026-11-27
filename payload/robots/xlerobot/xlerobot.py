@@ -199,7 +199,8 @@ class XLerobot(Robot):
 
     def _connect_bus_tolerant(self, bus: FeetechMotorsBus) -> None:
         """Connect a bus; if config.skip_missing_motors is set, a motor-check failure
-        drops the unresponsive motors instead of aborting the whole connection."""
+        drops the unresponsive head/base motors instead of aborting the whole connection.
+        A missing arm motor still raises -- arms are motion/safety-critical."""
         try:
             bus.connect()
         except RuntimeError as e:
@@ -211,9 +212,11 @@ class XLerobot(Robot):
             missing_ids = {int(m) for m in re.findall(r"-\s+(\d+)\s+\(expected model", str(e))}
             if not missing_ids:
                 raise
+            missing_names = [name for name, motor in bus.motors.items() if motor.id in missing_ids]
+            if any("_arm_" in name for name in missing_names):
+                raise
             # bus.connect() already opened the port before the handshake failed, so the
             # port itself is usable -- just drop the unresponsive motors and finish setup.
-            missing_names = [name for name, motor in bus.motors.items() if motor.id in missing_ids]
             for name in missing_names:
                 logger.warning(
                     f"{self}: motor '{name}' (id {bus.motors[name].id}) not found on {bus.port} -- "
@@ -396,8 +399,11 @@ class XLerobot(Robot):
             self.bus2.write("Operating_Mode", name, OperatingMode.VELOCITY.value)
         
         
-        self.bus1.enable_torque()
-        self.bus2.enable_torque()
+        # Retry: a status packet is occasionally lost as a neighbouring servo energizes,
+        # and the upstream default (1 try) aborts the whole connect on that.
+        self.bus1.enable_torque(num_retry=3)
+        # Wheel motors (velocity mode) don't support Lock register — enable torque for arm motors only
+        self.bus2.enable_torque(self.right_arm_motors, num_retry=3)
         
 
     def setup_motors(self) -> None:
