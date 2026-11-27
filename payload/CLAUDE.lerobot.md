@@ -115,7 +115,10 @@ Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
   see `docs/known_issues.md` in Xlerobot-improvements before debugging a crash.
 - **Partial build / motor not wanted:** env vars `XLEROBOT_SKIP_MISSING_MOTORS=1`,
   `XLEROBOT_DISABLE_HEAD=1`, `XLEROBOT_DISABLE_BASE=1`, `XLEROBOT_ID=<id>` work in
-  the 4_/7_ teleop scripts of both variants. Arm motors are never skippable.
+  the 2-wheel 4_/7_ teleop scripts. Arm motors are never auto-skipped, but
+  `XLEROBOT_DISABLE_RIGHT_ARM=1` runs left-arm-only teleop: the right arm becomes virtual
+  (observations echo its commanded goals, its servos are never touched; with the base also
+  disabled bus2 isn't opened at all). Fine for teleop, don't record datasets with it.
 - **`Failed to write 'Torque_Enable' ... no status packet`** on connect: a servo
   dropped a reply as its neighbour energized; `configure()` now retries 3×. If it
   still fails on the same ID every time, check the cable into that motor.

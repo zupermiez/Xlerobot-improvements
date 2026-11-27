@@ -67,6 +67,10 @@ class XLerobotConfig(RobotConfig):
     # them. Use when you have the hardware but don't want to deal with it right now.
     disable_head: bool = False
     disable_base: bool = False
+    # Leave the right arm's servos alone (e.g. a faulty servo) and teleop with the left arm only.
+    # Its joints become virtual: observations echo the last commanded goals, so scripts written for
+    # two arms keep working. Don't record datasets with it. Arm motors are still never auto-skipped.
+    disable_right_arm: bool = False
 
     # `max_relative_target` limits the magnitude of the relative positional target vector for safety purposes.
     # Set this to a positive scalar to have the same value for all motors, or a list that is the same length as

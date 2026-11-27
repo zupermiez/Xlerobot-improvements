@@ -137,6 +137,13 @@ class XLerobot(Robot):
             self._drop_motors(self.bus1, ["head_motor_1", "head_motor_2"])
         if config.disable_base:
             self._drop_motors(self.bus2, ["base_left_wheel", "base_back_wheel", "base_right_wheel"])
+        # disable_right_arm: the right arm's servos are never touched. Its joints become virtual --
+        # observations echo the last commanded goal -- so teleop scripts written for two arms run
+        # unchanged. Don't record datasets this way (the right arm data would be fake).
+        self._right_arm_names = [m for m in self.bus2.motors if m.startswith("right_arm")]
+        self._virtual_right: dict[str, float] = {}
+        if config.disable_right_arm:
+            self._drop_motors(self.bus2, self._right_arm_names)
 
         self.left_arm_motors = [motor for motor in self.bus1.motors if motor.startswith("left_arm")]
         self.right_arm_motors = [motor for motor in self.bus2.motors if motor.startswith("right_arm")]
@@ -192,7 +199,7 @@ class XLerobot(Robot):
 
     @property
     def is_connected(self) -> bool:
-        return self.bus1.is_connected and self.bus2.is_connected and all(
+        return self.bus1.is_connected and (self.bus2.is_connected or not self.bus2.motors) and all(
             cam.is_connected for cam in self.cameras.values()
         )
 
@@ -295,7 +302,15 @@ class XLerobot(Robot):
 
         self._swap_ports_if_reversed()
         self._connect_bus_tolerant(self.bus1)
-        self._connect_bus_tolerant(self.bus2)
+        if self.bus2.motors:  # empty with disable_right_arm + disable_base: that board isn't needed
+            self._connect_bus_tolerant(self.bus2)
+        else:
+            logger.warning(f"{self}: right arm and base disabled -- not using bus2 ({self.bus2.port}) at all.")
+        if self.config.disable_right_arm:
+            logger.warning(
+                f"{self}: right arm DISABLED (XLEROBOT_DISABLE_RIGHT_ARM=1) -- its joints are virtual, "
+                "observations echo the commanded goals. Don't record datasets like this."
+            )
 
         # Motor dicts may have shrunk above -- refresh the derived per-group name lists.
         self.left_arm_motors = [motor for motor in self.bus1.motors if motor.startswith("left_arm")]
@@ -319,7 +334,8 @@ class XLerobot(Robot):
                     
                     # Write calibration data to motors
                     self.bus1.write_calibration({k: v for k, v in self.calibration.items() if k in self.bus1.motors})
-                    self.bus2.write_calibration({k: v for k, v in self.calibration.items() if k in self.bus2.motors})
+                    if self.bus2.motors:
+                        self.bus2.write_calibration({k: v for k, v in self.calibration.items() if k in self.bus2.motors})
                     logger.info("Calibration restored successfully from file!")
                     
                 except Exception as e:
@@ -346,7 +362,7 @@ class XLerobot(Robot):
 
     @property
     def is_calibrated(self) -> bool:
-        return self.bus1.is_calibrated and self.bus2.is_calibrated
+        return self.bus1.is_calibrated and (not self.bus2.motors or self.bus2.is_calibrated)
 
     def calibrate(self) -> None:
         logger.info(f"\nRunning calibration of {self}")
@@ -380,46 +396,41 @@ class XLerobot(Robot):
         
         self.bus1.write_calibration(calibration_left)
         
-        # calib right motors
+        # calib right motors (skipped entirely when the right arm and base are disabled)
         right_motors = self.right_arm_motors + self.base_motors
-        self.bus2.disable_torque(self.right_arm_motors)
-        for name in self.right_arm_motors:
-            self.bus2.write("Operating_Mode", name, OperatingMode.POSITION.value)
-        
-        input(
-            "Move right arm motors to the middle of their range of motion and press ENTER...."
-        )
-        
-        homing_offsets = self.bus2.set_half_turn_homings(self.right_arm_motors)
-        homing_offsets.update(dict.fromkeys(self.base_motors, 0))
-        
-        full_turn_motor = [
-            motor for motor in right_motors if any(keyword in motor for keyword in ["wheel"])
-        ]
-        
-        unknown_range_motors = [motor for motor in right_motors if motor not in full_turn_motor]
-        print(
-            f"Move all right arm joints except '{full_turn_motor}' sequentially through their "
-            "entire ranges of motion.\nRecording positions. Press ENTER to stop..."
-        )
-        range_mins, range_maxes = self.bus2.record_ranges_of_motion(unknown_range_motors)
-        for name in full_turn_motor:
-            range_mins[name] = 0
-            range_maxes[name] = 4095
-        
         calibration_right = {}
-        
-        for name, motor in self.bus2.motors.items():
-            calibration_right[name] = MotorCalibration(
-                id=motor.id,
-                drive_mode=0,
-                homing_offset=homing_offsets[name],
-                range_min=range_mins[name],
-                range_max=range_maxes[name],
-            )
-        
-        self.bus2.write_calibration(calibration_right)
-        self.calibration = {**calibration_left, **calibration_right}
+        if right_motors:
+            homing_offsets = {}
+            if self.right_arm_motors:
+                self.bus2.disable_torque(self.right_arm_motors)
+                for name in self.right_arm_motors:
+                    self.bus2.write("Operating_Mode", name, OperatingMode.POSITION.value)
+                input("Move right arm motors to the middle of their range of motion and press ENTER....")
+                homing_offsets = self.bus2.set_half_turn_homings(self.right_arm_motors)
+            homing_offsets.update(dict.fromkeys(self.base_motors, 0))
+            full_turn_motor = [motor for motor in right_motors if "wheel" in motor]
+            unknown_range_motors = [motor for motor in right_motors if motor not in full_turn_motor]
+            range_mins, range_maxes = {}, {}
+            if unknown_range_motors:
+                print(
+                    f"Move all right arm joints except '{full_turn_motor}' sequentially through their "
+                    "entire ranges of motion.\nRecording positions. Press ENTER to stop..."
+                )
+                range_mins, range_maxes = self.bus2.record_ranges_of_motion(unknown_range_motors)
+            for name in full_turn_motor:
+                range_mins[name] = 0
+                range_maxes[name] = 4095
+            for name, motor in self.bus2.motors.items():
+                calibration_right[name] = MotorCalibration(
+                    id=motor.id,
+                    drive_mode=0,
+                    homing_offset=homing_offsets[name],
+                    range_min=range_mins[name],
+                    range_max=range_maxes[name],
+                )
+            self.bus2.write_calibration(calibration_right)
+        # Merge into what's on file, so a disabled arm/head/base keeps its saved calibration.
+        self.calibration = {**self.calibration, **calibration_left, **calibration_right}
         self._save_calibration()
         print("Calibration saved to", self.calibration_fpath)
         
@@ -434,8 +445,10 @@ class XLerobot(Robot):
         self.bus1.configure_motors()
 
         # bus 2
-        self.bus2.disable_torque()
-        self.bus2.configure_motors()
+        if self.bus2.motors:
+            self.bus2.disable_torque()
+        if self.bus2.motors:
+            self.bus2.configure_motors()
         
         
         for name in self.left_arm_motors:
@@ -470,7 +483,8 @@ class XLerobot(Robot):
         # and the upstream default (1 try) aborts the whole connect on that.
         self.bus1.enable_torque(num_retry=3)
         # Wheel motors (velocity mode) don't support Lock register — enable torque for arm motors only
-        self.bus2.enable_torque(self.right_arm_motors, num_retry=3)
+        if self.right_arm_motors:
+            self.bus2.enable_torque(self.right_arm_motors, num_retry=3)
         
 
     def setup_motors(self) -> None:
@@ -692,6 +706,12 @@ class XLerobot(Robot):
             base_wheel_vel["base_right_wheel"],
         )
 
+    def _virtual_right_pos(self) -> dict[str, float]:
+        """disable_right_arm: report the last commanded goal (0.0 before any) as each joint's position."""
+        if not self.config.disable_right_arm:
+            return {}
+        return {n: self._virtual_right.get(n, 0.0) for n in self._right_arm_names}
+
     def get_observation(self) -> dict[str, Any]:
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
@@ -702,7 +722,11 @@ class XLerobot(Robot):
         # Read actuators position for arm and vel for base
         start = time.perf_counter()
         left_arm_pos = self.bus1.sync_read("Present_Position", self.left_arm_motors)
-        right_arm_pos = self.bus2.sync_read("Present_Position", self.right_arm_motors)
+        right_arm_pos = (
+            self.bus2.sync_read("Present_Position", self.right_arm_motors)
+            if self.right_arm_motors
+            else self._virtual_right_pos()
+        )
         head_pos = self._read_head_pos_soft()
         base_vel = self._read_base_vel_soft()
 
@@ -739,6 +763,8 @@ class XLerobot(Robot):
         )
         seed: dict[str, float] = {}
         for bus, names in ((self.bus1, self.left_arm_motors), (self.bus2, self.right_arm_motors)):
+            if not names:
+                continue
             try:
                 seed.update({f"{k}.pos": v for k, v in bus.sync_read("Present_Position", names).items()})
             except ConnectionError as e:
@@ -766,6 +792,11 @@ class XLerobot(Robot):
         
         left_arm_pos = {k: v for k, v in action.items() if k.startswith("left_arm_") and k.endswith(".pos")}
         right_arm_pos = {k: v for k, v in action.items() if k.startswith("right_arm_") and k.endswith(".pos")}
+        virtual_right = {}
+        if self.config.disable_right_arm:
+            # Virtual right arm: remember the goal as the joint's "position", write nothing.
+            self._virtual_right.update({k.removesuffix(".pos"): v for k, v in right_arm_pos.items()})
+            virtual_right, right_arm_pos = right_arm_pos, {}
         head_pos = {k: v for k, v in action.items() if k.startswith("head_") and k.endswith(".pos")}
         # Drop any head target the caller still sends if head motors were skipped
         # (skip_missing_motors) -- there's nothing to write it to.
@@ -786,7 +817,9 @@ class XLerobot(Robot):
         if self.config.max_relative_target is not None:
             # Read present positions for left arm, right arm, and head
             present_pos_left = self.bus1.sync_read("Present_Position", self.left_arm_motors)
-            present_pos_right = self.bus2.sync_read("Present_Position", self.right_arm_motors)
+            present_pos_right = (
+                self.bus2.sync_read("Present_Position", self.right_arm_motors) if self.right_arm_motors else {}
+            )
             present_pos_head = self._read_head_pos_soft()
 
             # Combine all present positions
@@ -828,6 +861,7 @@ class XLerobot(Robot):
         return {
             **left_arm_pos,
             **right_arm_pos,
+            **virtual_right,
             **head_pos,
             **base_goal_vel,
         }

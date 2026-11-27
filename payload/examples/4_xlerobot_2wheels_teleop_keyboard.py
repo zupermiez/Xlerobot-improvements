@@ -500,7 +500,7 @@ def main():
     # calibration doesn't overwrite the first pair's.
     # Set XLEROBOT_SKIP_MISSING_MOTORS=1 to tolerate a head/base motor that doesn't
     # respond (partial build) instead of crashing on connect.
-    # Set XLEROBOT_DISABLE_HEAD=1 / XLEROBOT_DISABLE_BASE=1 to proactively skip the
+    # Set XLEROBOT_DISABLE_HEAD=1 / XLEROBOT_DISABLE_BASE=1 / XLEROBOT_DISABLE_RIGHT_ARM=1 to proactively skip the
     # head/base even if they DO respond, and skip calibrating them.
     # See docs/known_issues.md in Xlerobot-improvements.
     robot_config = XLerobot2WheelsConfig(
@@ -508,6 +508,7 @@ def main():
         skip_missing_motors=os.environ.get("XLEROBOT_SKIP_MISSING_MOTORS") == "1",
         disable_head=os.environ.get("XLEROBOT_DISABLE_HEAD") == "1",
         disable_base=os.environ.get("XLEROBOT_DISABLE_BASE") == "1",
+        disable_right_arm=os.environ.get("XLEROBOT_DISABLE_RIGHT_ARM") == "1",
     )
     robot = XLerobot2Wheels(robot_config)
     
