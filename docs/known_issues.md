@@ -132,6 +132,28 @@ side, an inline USB-C PD meter (shows the negotiated profile + min V / peak A)
 beats a DC clamp meter (too slow for cut-out transients, but fine for
 holding current per board).
 
+### Seen: USB-C power bank trips at teleop start (2026-11-27)
+
+Reference robot on an Anker SOLIX power bank via USB-C PD, 2-wheel keyboard
+teleop. Within 0.2 s of the start-up "move to zero" (both arms leaving a
+folded pose at once), `power.csv` showed one bus at 1476 mA (elbow_flex 1378 mA)
+and sagging to 11.4 V, the other bus already silent, then 4.6 V. That's the
+bank's over-current protection cutting out, not too much power. Then
+`get_observation()` crashed, and `disconnect()` crashed a second time trying to
+disable torque on the dead bus.
+
+Fixes in both robot classes:
+
+- `robots/xlerobot/slew_limit.py`: arm/head goals ramp instead of jumping. At
+  startup it moves at 30 units/s, left arm + head first and then the right arm.
+  After that it caps at 90 units/s, so a "reset to zero" key is a ramp too.
+  `XLEROBOT_STARTUP_SPEED` / `XLEROBOT_ARM_MAX_SPEED` override these (0 = off).
+- `disconnect()` is best effort: it logs a dead bus, still closes both ports,
+  and lets the original error through.
+
+This lowers the inrush; it doesn't make a 3 A USB-C output enough for driving
+both arms hard. Use a 12 V supply rated 5 A+ per board, or separate outputs per board.
+
 ## `Failed to write 'Torque_Enable' on id_=N ... There is no status packet!` on connect
 
 **Symptom** (after the calibration prompt, before teleop starts):

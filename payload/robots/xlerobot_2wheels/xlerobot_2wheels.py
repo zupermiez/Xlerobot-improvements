@@ -34,6 +34,7 @@ from lerobot.motors.feetech import (
 from ..robot import Robot
 from ..utils import ensure_safe_goal_position
 from ..xlerobot.power_log import PowerLogger
+from ..xlerobot.slew_limit import GoalSlewLimiter
 from .config_xlerobot_2wheels import XLerobot2WheelsConfig
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,9 @@ class XLerobot2Wheels(Robot):
         self.cameras = make_cameras_from_configs(config.cameras)
         # Opt-in power telemetry: XLEROBOT_POWER_LOG=<file.csv> (see power_log.py).
         self._power_log = PowerLogger.from_env({"bus1": self.bus1, "bus2": self.bus2})
+        # Arm/head goal ramp (staged soft start, then a speed cap) -- see slew_limit.py.
+        # Built in connect() once the final motor lists are known.
+        self._slew: GoalSlewLimiter | None = None
 
     @property
     def _state_ft(self) -> dict[str, type]:
@@ -314,6 +318,7 @@ class XLerobot2Wheels(Robot):
         self.configure()
         if self._power_log:
             self._power_log.sample(force=True)  # right after torque-on
+        self._start_slew_limiter()
         logger.info(f"{self} connected.")
 
     @property
@@ -678,6 +683,24 @@ class XLerobot2Wheels(Robot):
 
         return obs_dict
 
+    def _start_slew_limiter(self) -> None:
+        """Seed the goal ramp from the joints' real positions, so the first move after
+        connect starts where the arm is instead of jumping (power-bank inrush trip)."""
+        pos = lambda names: [f"{n}.pos" for n in names]  # noqa: E731
+        self._slew = GoalSlewLimiter.from_env(
+            [pos(self.left_arm_motors) + pos(self.head_motors), pos(self.right_arm_motors)]
+        )
+        seed: dict[str, float] = {}
+        for bus, names in ((self.bus1, self.left_arm_motors), (self.bus2, self.right_arm_motors)):
+            try:
+                seed.update({f"{k}.pos": v for k, v in bus.sync_read("Present_Position", names).items()})
+            except ConnectionError as e:
+                logger.warning(f"{self}: couldn't read start positions on {bus.port}, that arm won't be ramped: {e}")
+        if self.head_motors:
+            self._read_head_pos_soft()
+            seed.update({f"{k}.pos": v for k, v in self._last_head_pos.items()})  # only if the read succeeded
+        self._slew.seed(seed)
+
     def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
         """Command xlerobot_2wheels to move to a target joint configuration.
 
@@ -732,6 +755,12 @@ class XLerobot2Wheels(Robot):
             right_arm_pos = {k: v for k, v in safe_goal_pos.items() if k in right_arm_pos}
             head_pos = {k: v for k, v in safe_goal_pos.items() if k in head_pos}
         
+        if self._slew is not None:
+            limited = self._slew.limit({**left_arm_pos, **right_arm_pos, **head_pos})
+            left_arm_pos = {k: limited[k] for k in left_arm_pos}
+            right_arm_pos = {k: limited[k] for k in right_arm_pos}
+            head_pos = {k: limited[k] for k in head_pos}
+
         left_arm_pos_raw = {k.replace(".pos", ""): v for k, v in left_arm_pos.items()}
         right_arm_pos_raw = {k.replace(".pos", ""): v for k, v in right_arm_pos.items()}
         head_pos_raw = {k.replace(".pos", ""): v for k, v in head_pos.items()}
@@ -765,13 +794,38 @@ class XLerobot2Wheels(Robot):
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
+        # Best effort all the way down: disconnect() usually runs from a `finally:` after a
+        # bus already went silent (e.g. power cut). Raising here would bury the real error
+        # under a second traceback and leave the other bus/port open, so log and carry on.
         if self._power_log:
             self._power_log.sample(force=True)
             self._power_log.close()
-        self.stop_base()
-        self.bus1.disconnect(self.config.disable_torque_on_disconnect)
-        self.bus2.disconnect(self.config.disable_torque_on_disconnect)
+        try:
+            self.stop_base()
+        except Exception as e:
+            logger.warning(f"{self}: couldn't stop base wheels on disconnect: {e}")
+        for bus in (self.bus1, self.bus2):
+            self._disconnect_bus_soft(bus)
         for cam in self.cameras.values():
-            cam.disconnect()
+            try:
+                cam.disconnect()
+            except Exception as e:
+                logger.warning(f"{self}: camera disconnect failed: {e}")
 
         logger.info(f"{self} disconnected.")
+
+    def _disconnect_bus_soft(self, bus: FeetechMotorsBus) -> None:
+        if not bus.is_connected:
+            return
+        try:
+            bus.disconnect(self.config.disable_torque_on_disconnect)
+            return
+        except Exception as e:
+            logger.warning(
+                f"{self}: couldn't disable torque on {bus.port} ({e}). Motors there may still be "
+                f"energized -- power-cycle that board if they are."
+            )
+        try:
+            bus.port_handler.closePort()
+        except Exception:
+            pass
