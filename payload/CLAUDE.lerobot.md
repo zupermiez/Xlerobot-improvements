@@ -129,7 +129,10 @@ Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
   classes soft-start (`robots/xlerobot/slew_limit.py`): arm goals ramp, one arm at a
   time. Control it with `XLEROBOT_STARTUP_ORDER=left|right|together`,
   `XLEROBOT_STARTUP_SPEED` and `XLEROBOT_ARM_MAX_SPEED` (units/s, 0 = off).
-  `python examples/bus_torque_bisect.py --port <wheel bus>` finds a motor whose torque-on kills a bus.
+  `python examples/bus_torque_bisect.py` is the bus debugger (auto-picks the right-arm bus):
+  `--info` servo settings, `--watch` torque-off hand/cable-flex test, `--wiggle 1 2 ..` moves joints,
+  post-mortem tells power loss from data loss. Every transaction is logged to
+  `bisect_logs/<time>/` (events.csv, summary.txt, info.json, kernel.log) -- read those, not just stdout.
 - `joyconrobotics` is an editable install from `../joycon-robotics/joycon-robotics`
   with XLeRobot's modified `*.py` overlaid — reinstalling it from PyPI loses that.
 
