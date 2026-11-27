@@ -22,6 +22,12 @@ turn (--together: all at once) up to --amp ticks away from where it rests and ba
 --hold seconds each, while the bus is watched. Mimics teleop's first arm motion:
     python examples/bus_torque_bisect.py --port /dev/ttyACM0 --hold 8 --wiggle 1 2 3 4 5 6
 
+--watch: torque stays OFF on everything; the bus is polled for --hold seconds and
+a line is printed every 0.5 s. Move the arm BY HAND and flex/press each cable and
+connector while watching: if replies break with no motor powered, it's a cable,
+connector or a servo's board, not current/supply.
+    python examples/bus_torque_bisect.py --watch --hold 120
+
 When the bus fails, a post-mortem pings every id for 5 s and reads Torque_Enable
 back from the ones that answer. Servos boot with torque OFF, so:
   every torqued motor comes back with torque off -> they all lost power (supply/brownout)
@@ -148,6 +154,31 @@ def poll(bus, ids, seconds, label, each_cycle=None):
     return ok
 
 
+def watch(bus, ids, seconds):
+    """Torque off, poll forever-ish, one line per 0.5 s so faults can be matched to what your hands do."""
+    print(f"\nwatching {ids} with torque OFF for {seconds:g} s -- move the arm by hand, flex the cables.")
+    print("each line: time, cycles, then any id that failed (t=timeout, C=corrupt). '.' = clean.")
+    t0 = time.time()
+    t_line, cycles, bad, total_bad = t0 + 0.5, 0, {}, 0
+    while time.time() - t0 < seconds:
+        for i in ids:
+            d, err = bus.live(i)
+            if d is None:
+                tag = "C" if err == "CORRUPT" else "t"
+                bad[i] = bad.get(i, "") + tag
+        cycles += 1
+        if time.time() >= t_line:
+            if bad:
+                total_bad += 1
+                txt = "  ".join(f"id{i}:{v[:6]}" for i, v in sorted(bad.items()))
+                print(f"  {time.time() - t0:6.1f} s  {cycles:3d} cyc  FAIL  {txt}\a")
+            else:
+                print(f"  {time.time() - t0:6.1f} s  {cycles:3d} cyc  .")
+            t_line, cycles, bad = t_line + 0.5, 0, {}
+        time.sleep(0.01)
+    print(f"\n=> {total_bad} of {int(seconds * 2)} half-second windows had failures (torque off throughout).")
+
+
 def postmortem(bus, ids, torqued, window=5.0):
     """Right after a failure: who answers again, how soon, and did they keep torque (= kept power)?"""
     print(f"\npost-mortem: pinging {ids} for {window:g} s ...")
@@ -189,6 +220,7 @@ def main():
     ap.add_argument("--hold", type=float, default=4.0, help="seconds to watch after each torque-on")
     ap.add_argument("--with-wheels", action="store_true", help="finally stream Goal_Velocity=0 to ids 9/10")
     ap.add_argument("--wiggle", type=int, nargs="+", help="finally move these motors (in turn) while watching")
+    ap.add_argument("--watch", action="store_true", help="torque off, just watch the bus (move arm by hand)")
     ap.add_argument("--together", action="store_true", help="move all --wiggle motors at once")
     ap.add_argument("--amp", type=int, default=300, help="wiggle amplitude in ticks (300 ~ 26 deg)")
     ap.add_argument("--max-temp", type=int, default=MAX_TEMP_C, help="abort when a motor reaches this (C)")
@@ -206,6 +238,14 @@ def main():
     missing = [i for i in args.ids if i not in present]
     if missing:
         sys.exit(f"ids {missing} don't answer even with torque off -- check wiring/power first")
+
+    if args.watch:
+        try:
+            watch(bus, present, args.hold)
+        except KeyboardInterrupt:
+            print("\ninterrupted")
+        bus.ph.closePort()
+        return
 
     enabled = []
     culprit = None

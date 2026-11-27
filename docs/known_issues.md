@@ -195,7 +195,24 @@ with `XLEROBOT_POWER_LOG`. Investigation stopped here; this is the state.
 - `motor_dashboard.py` closes its port within 0.5 s of another process opening it, so it
   shouldn't be on the bus mid-run. That hasn't been tested with it closed.
 
+**Bisect with motion, bus2 alone (measured, 3 runs):**
+- With all of IDs 1-6 torqued, moving ID 1 (pan) ±300 ticks for 5 s was clean.
+- Moving ID 2 (shoulder lift) failed twice, after about 4 s. CORRUPT/timeout hit every
+  id, wheels included, and ID 3 had the most failures (33 and 57). Post-mortem: every
+  torqued servo still had torque on, so **the servos did not lose power**. Only the replies
+  broke. In the second run ID 3 alone stayed silent for 4.1 s while the others answered
+  within 0.04 s.
+- Moving ID 3 (elbow) alone failed within about 0.3 s. Nothing answered for 5 s, and the
+  torque-off writes failed. Whether the servos had power then is unknown.
+- During failing moves some reads that passed the checksum showed impossible values
+  (ID 2 at 56 C, ID 1 at 44 C, then 28 C again). Feetech's 1-byte checksum lets corrupted
+  data through, so V/C values from a failing bus aren't trustworthy.
+- Not established: whether it's a cable/connector around ID 2-ID 3-ID 4, the ID 3 servo
+  itself, or motor current disturbing the data line (e.g. a bad ground in the chain).
+
 **Next tests, if picked up again:**
+- `bus_torque_bisect.py --watch --hold 120`: torque off. Move the arm by hand and flex
+  each cable. If it fails without any motor powered, it's a cable, connector or servo board.
 - `bus_torque_bisect.py --port <bus2> --hold 8 --wiggle 1 2 3 4 5 6` moves each right-arm
   servo in turn (toward mid-range, never into an end stop). If the bus fails, its post-mortem
   reads Torque_Enable back. If every torqued servo comes back with torque OFF, they lost
