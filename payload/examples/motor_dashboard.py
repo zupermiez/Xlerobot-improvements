@@ -313,12 +313,41 @@ def check_swap(buses):
     return False
 
 
+def assign_ports(layout):
+    """Before the first frame: ping each bus's unique ids (head 7/8 vs wheels 9/10)
+    on both ports and swap the ports if the boards enumerated the other way round,
+    so labels are right from the start, whatever /dev/ttyACM order USB picked."""
+    if len(layout) != 2:
+        return
+    a, b = layout
+    ids_a, ids_b = {m for m, _ in a["motors"]}, {m for m, _ in b["motors"]}
+    only_a, only_b = ids_a - ids_b, ids_b - ids_a
+
+    def found(port):
+        ph = scs.PortHandler(port)
+        try:
+            if not (ph.openPort() and ph.setBaudRate(BAUD)):
+                return set()
+            pk = scs.PacketHandler(0)
+            return {i for i in only_a | only_b if any(pk.ping(ph, i)[1] == scs.COMM_SUCCESS for _ in range(3))}
+        except Exception:
+            return set()
+        finally:
+            ph.closePort()
+
+    if port_holders(a["port"]) or port_holders(b["port"]):
+        return  # someone else is talking on a bus; check_swap() handles it once free
+    on_a, on_b = found(a["port"]), found(b["port"])
+    if ((on_a & only_b) or (on_b & only_a)) and not ((on_a & only_a) or (on_b & only_b)):
+        a["port"], b["port"] = b["port"], a["port"]
+
+
 def swap_warning(buses):
     if all(b.port == b.config_port for b in buses):
         return []
-    return [col(f" USB ports enumerated swapped vs config: {buses[0].name} is on {buses[0].port}, "
-                f"{buses[1].name} on {buses[1].port}. Labels here are corrected; the robot classes "
-                f"swap automatically at connect too (_swap_ports_if_reversed). ", "y", "b")]
+    return [col(f" ttyACM order differs from config (normal after a replug) - boards assigned by motor ids: "
+                f"{buses[0].name} = {buses[0].port}, {buses[1].name} = {buses[1].port}. Labels are correct; "
+                f"teleop does the same at connect (_swap_ports_if_reversed). ", "c")]
 
 
 # ---------------------------------------------------------------- rendering
@@ -491,10 +520,14 @@ def main():
         layout[0]["port"] = args.port1
     if args.port2 and len(layout) > 1:
         layout[1]["port"] = args.port2
+    config_ports = [b["port"] for b in layout]
+    assign_ports(layout)
     cid = args.calib_id or DEFAULT_CALIB.get(args.robot)
     cpath = Path.home() / f".cache/huggingface/lerobot/calibration/robots/{args.robot}/{cid}.json"
     calib = json.loads(cpath.read_text()) if cpath.exists() else {}
     buses = [Bus(b["name"], b["port"], b["motors"], calib) for b in layout]
+    for bus, cp in zip(buses, config_ports):
+        bus.config_port = cp  # so the banner still says when the ports were swapped
 
     if args.once:
         for _ in range(2):  # second pass re-reads with corrected labels if ports were swapped

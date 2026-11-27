@@ -99,10 +99,15 @@ can trade names. bus1 then finds arm ids 1–6 plus wheels 9/10 and reports
 the head (7/8) missing. Turning on `skip_missing_motors` here would be
 wrong: it would "connect" with the arms crossed.
 
-**Fix applied** in both robot classes: `connect()` first pings id 9 on
-each port (it only exists on bus2) and swaps `port1`/`port2` for the
-session if it's found on port1 only, logging a warning. Check with
-`ls -l /dev/serial/by-id/` which board serial is on which ttyACM.
+**Fix applied** in both robot classes: `connect()` first pings the ids
+only one bus carries (`_BUS1_ONLY_IDS` / `_BUS2_ONLY_IDS` -- 2-wheel: head
+7/8 on bus1, wheels 9/10 on bus2; 3-omniwheel: only wheel 9, since its
+wheels reuse 7/8) on *both* ports, and swaps `port1`/`port2` for the session
+if they answer only where the other bus belongs. So one dead head or wheel
+motor no longer hides a swap. Contradictory or no answers keep the config
+ports with a warning. `motor_dashboard.py` does the same before its first
+frame. The arms can't be used for this (both are ids 1-6); they follow their
+board. Check with `ls -l /dev/serial/by-id/` which board serial is on which ttyACM.
 
 The swap must move `port`, `port_handler`, **and** `sync_reader`/`sync_writer`
 (the latter two are built on the port handler in `FeetechMotorsBus.__init__`).

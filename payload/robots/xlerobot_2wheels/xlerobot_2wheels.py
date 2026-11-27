@@ -47,6 +47,9 @@ class XLerobot2Wheels(Robot):
     forwarded to the remote follower arm (after applying a safety clamp).
     In parallel, keyboard teleoperation is used to generate raw velocity commands for the wheels.
     """
+    # Motor ids only one bus carries, used to tell the USB boards apart at connect.
+    _BUS1_ONLY_IDS: tuple[int, ...] = (7, 8)  # bus1: left arm + head
+    _BUS2_ONLY_IDS: tuple[int, ...] = (9, 10)  # bus2: right arm + base
 
     config_class = XLerobot2WheelsConfig
     name = "xlerobot_2wheels"
@@ -202,32 +205,41 @@ class XLerobot2Wheels(Robot):
             bus.__dict__.pop(cached_attr, None)
 
     def _swap_ports_if_reversed(self) -> None:
-        """Swap bus1/bus2 ports if the USB boards enumerated the other way round.
+        """Assign port1/port2 by which motors answer, not by USB plug-in order.
 
         /dev/ttyACM0/1 follow plug-in order, so a replug or board reset can swap them.
-        Base wheel id 9 only exists on bus2 (right arm + base) in every XLeRobot
-        variant, so if it answers on port1 and not on port2, the ports are reversed.
-        Swapping is skipped when the evidence isn't unambiguous (e.g. no base at all).
+        Both arms use ids 1-6, so the arms themselves can't tell the boards apart --
+        but each bus has ids only it carries (_BUS1_ONLY_IDS / _BUS2_ONLY_IDS: head vs
+        base). Every such id is pinged on both ports, disabled/skipped motors included
+        (pinging is harmless and they're often still wired). If ids answer only where the
+        *other* bus should be, the ports are swapped for this session. Contradictory or
+        no evidence leaves the config as-is with a warning.
         """
         import scservo_sdk as scs
 
-        def answers(port: str, motor_id: int) -> bool:
+        def answering(port: str, ids: set[int]) -> set[int]:
             ph = scs.PortHandler(port)
             try:
                 if not ph.openPort():
-                    return False
+                    return set()
                 ph.setBaudRate(1_000_000)
                 pk = scs.PacketHandler(0)
-                return any(pk.ping(ph, motor_id)[1] == scs.COMM_SUCCESS for _ in range(3))
+                return {i for i in ids if any(pk.ping(ph, i)[1] == scs.COMM_SUCCESS for _ in range(3))}
             except Exception:
-                return False
+                return set()
             finally:
                 ph.closePort()
 
-        if answers(self.bus1.port, 9) and not answers(self.bus2.port, 9):
+        b1_ids, b2_ids = set(self._BUS1_ONLY_IDS), set(self._BUS2_ONLY_IDS)
+        on1 = answering(self.bus1.port, b1_ids | b2_ids)
+        on2 = answering(self.bus2.port, b1_ids | b2_ids)
+        as_configured = (on1 & b1_ids) | (on2 & b2_ids)
+        reversed_ = (on1 & b2_ids) | (on2 & b1_ids)
+        found = f"port1 '{self.bus1.port}' has ids {sorted(on1)}, port2 '{self.bus2.port}' has ids {sorted(on2)}"
+        if reversed_ and not as_configured:
             logger.warning(
-                f"{self}: port1 '{self.bus1.port}' and port2 '{self.bus2.port}' are swapped "
-                f"(base wheel id 9 found on port1) -- swapping them for this session."
+                f"{self}: {found} -- the USB boards enumerated the other way round "
+                f"(bus1 = ids {sorted(b1_ids)}, bus2 = ids {sorted(b2_ids)}); swapping ports for this session."
             )
             # Everything bound to the serial port must move together: the port handler AND
             # the GroupSyncRead/GroupSyncWrite objects built on it in FeetechMotorsBus.__init__.
@@ -236,6 +248,10 @@ class XLerobot2Wheels(Robot):
                 a, b = getattr(self.bus1, attr), getattr(self.bus2, attr)
                 setattr(self.bus1, attr, b)
                 setattr(self.bus2, attr, a)
+        elif reversed_ and as_configured:
+            logger.warning(f"{self}: {found} -- contradictory, can't tell the boards apart; keeping config ports.")
+        elif not as_configured:
+            logger.warning(f"{self}: {found} -- no head/base id answered, can't verify ports; keeping config ports.")
 
     def _connect_bus_tolerant(self, bus: FeetechMotorsBus) -> None:
         """Connect a bus; if config.skip_missing_motors is set, a motor-check failure
