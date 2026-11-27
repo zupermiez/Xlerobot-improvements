@@ -179,10 +179,31 @@ with `XLEROBOT_POWER_LOG`. Investigation stopped here; this is the state.
   calibrated max, so holding at 3242 makes it stall and at 3240 it stays in
   the dead zone. Not verified.
 
+**Later runs, same evening (measured):**
+- Default order (left first): the left arm ramped for several seconds, with bus1 peaking at
+  1196 mA and a low of 11.4 V. bus2 kept answering the whole time (≤6 mA, low 11.1 V). bus2
+  died near the end of the left ramp, which is when the right arm is due to start. The log
+  didn't record stage changes then, so it doesn't prove the right arm had started.
+- `XLEROBOT_STARTUP_ORDER=right`: bus2 died about 1.3 s into the power log (`Incorrect
+  status packet`). The last good sample, 40 ms before, read 12.1 V and ≤6 mA on bus2. bus1
+  was idle (≤6 mA). The user saw the right arm nudge slightly, then the crash.
+- So with the right arm moving first, **bus2 still died and bus1 survived**. The left arm
+  drawing 1.2 A didn't kill bus2. In both orders, bus2 died when the right arm's own move
+  started, or (in the left-first run) around then.
+- The arm falling after a crash doesn't show a power loss: `disconnect()` switches torque
+  off on the surviving bus (`disable_torque_on_disconnect=True`).
+- `motor_dashboard.py` closes its port within 0.5 s of another process opening it, so it
+  shouldn't be on the bus mid-run. That hasn't been tested with it closed.
+
 **Next tests, if picked up again:**
+- `bus_torque_bisect.py --port <bus2> --hold 8 --wiggle 1 2 3 4 5 6` moves each right-arm
+  servo in turn (toward mid-range, never into an end stop). If the bus fails, its post-mortem
+  reads Torque_Enable back. If every torqued servo comes back with torque OFF, they lost
+  power (supply). If torque is still on, only the data was lost (cable/servo). If one servo
+  comes back off, suspect that servo.
 - Run teleop with a different 12 V supply (bench PSU or a 5 A+ brick). If it
   stops failing, it's the supply.
-- `XLEROBOT_STARTUP_ORDER=right` (the right arm moves first). If bus2 now
+- (done, see above) `XLEROBOT_STARTUP_ORDER=right` (the right arm moves first). If bus2 now
   survives and bus1 dies, the moving arm's current is what knocks out the
   *other* bus. That points to the supply or ground, not a specific servo.
 - Two `bus_torque_bisect.py` runs at once: `--wiggle 2` on the left bus while
