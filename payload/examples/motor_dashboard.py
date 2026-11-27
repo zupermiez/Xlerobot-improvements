@@ -316,10 +316,9 @@ def check_swap(buses):
 def swap_warning(buses):
     if all(b.port == b.config_port for b in buses):
         return []
-    fix = "  ".join(f"{b.name.replace('bus', 'port')} = \"{b.port}\"" for b in buses)
-    return [col(" !! USB PORTS SWAPPED vs robot config - teleop would drive the wrong buses / fail on connect ", "r", "b", "i"),
-            col(f"    found: {buses[0].name} motors on {buses[0].port}, {buses[1].name} on {buses[1].port}. "
-                f"Fix config_*.py: {fix}  (or replug)", "r")]
+    return [col(f" USB ports enumerated swapped vs config: {buses[0].name} is on {buses[0].port}, "
+                f"{buses[1].name} on {buses[1].port}. Labels here are corrected; the robot classes "
+                f"swap automatically at connect too (_swap_ports_if_reversed). ", "y", "b")]
 
 
 # ---------------------------------------------------------------- rendering

@@ -71,6 +71,7 @@ python examples/4_xlerobot_2wheels_teleop_keyboard.py      # 2-wheel, keyboard
 python examples/7_xlerobot_teleop_joycon.py                # 3-omniwheel, Joy-Con (id my_xlerobot)
 python examples/joycon_test_read_CN.py                     # Joy-Con connectivity check only
 python examples/joycon_doctor.py                           # fix + pair + connect one L and one R Joy-Con (run before teleop)
+python examples/motor_dashboard.py                         # read-only live view of every motor register + bus stats; leave it open
 python examples/joycon_connect_test.py                     # older: reconnect already-paired Joy-Cons only
 ```
 
