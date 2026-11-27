@@ -220,6 +220,36 @@ with `XLEROBOT_POWER_LOG`. Investigation stopped here; this is the state.
   noise, not supply events. Not verified.
 - Logs: `debug_logs/20261127_233323_bus_torque_bisect`, `..._233917_...` in the lerobot checkout.
 
+**Culprit found: right elbow servo, bus2 ID 3 (2026-11-28 ~00:05, `examples/bus_experiments.py`).**
+Logs: `debug_logs/20261127_235442_*`, `20261127_235742_*`, `20261128_000233_*`, `20261128_000323_*`,
+`20261128_000440_*` in the lerobot checkout. Measured:
+- Each right-arm servo moved alone (others limp), sine ±300 ticks toward mid: IDs 1, 2, 4, 5, 6 clean
+  (13-32 mA, 8-13 % load). **ID 3 failed 4 of 4 times at torque limit ≥20 %**, and was clean only at a
+  10 % limit, where it never moved.
+- In every ID 3 failure ID 3 never moved (stayed at 3240-3243). Its current rose to 0.1-0.2 A at
+  13-18 % load, then jumped to **1.9-2.3 A in one ~10 ms sample**. Within that ~10 ms **every bus2 servo's
+  voltage fell from 12 V to 4-6 V together**. Then the whole bus was silent 17-60 s and needed a power
+  cycle. ID 3 came back with torque off (it rebooted).
+- **ID 3 torque on, holding still with no motion (2 trials):** ID 3 answered 0 of ~320 reads. Every other
+  servo's replies had bit errors (15-25 %), with 135-162 UART framing errors and no voltage drop.
+  Afterwards ID 3 was at 41 C, the others at 27-29 C. At 23:05 the same hold was clean, so it's getting worse.
+- Control, the healthy LEFT elbow (bus1 ID 3), same motions: moved normally, up to 960 mA at 23 % load,
+  clean. The right shoulder lift (ID 2) moving with all servos on was clean today (it failed twice at
+  23:05 with ID 3 holding).
+- Right arm with ID 3 torque off, IDs 1, 2, 4, 5, 6 on, single and combined moves (6 trials): clean, no voltage drop.
+- Conclusion: ID 3 alone causes both failure modes. With torque on, it jams the data line (power kept).
+  When driven, it draws ~2 A at low load, and the bus2 supply collapses to ~5 V. Not known: whether the
+  fault is the motor, the driver or the MCU (needs opening it or a swap). Not yet confirmed by swapping
+  the servo (e.g. left↔right elbow).
+
+**Second suspect, not confirmed: the bus2 supply can't deliver ~2 A.** It falls to ~5 V (a USB-PD
+fallback level), and recovery sometimes needs several power cycles. The first crash of the day showed
+bus1 at 1.48 A, then 4.6 V. A healthy STS3215 can draw ~2.7 A at stall, so this would trip on healthy
+servos too. Untested with a healthy servo pulling ~2 A (e.g. one stalled against a hand).
+
+**Unexplained:** between 23:45 and 23:50 bus2 went fully silent with no torque and no motion. The servos
+came back cooler after a power cycle. Possibly the bank's output switching off at low load. Not tested.
+
 **Next tests, if picked up again:**
 - `bus_torque_bisect.py --watch --hold 120`: torque off. Move the arm by hand and flex
   each cable. If it fails without any motor powered, it's a cable, connector or servo board.

@@ -129,6 +129,10 @@ Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
   classes soft-start (`robots/xlerobot/slew_limit.py`): arm goals ramp, one arm at a
   time. Control it with `XLEROBOT_STARTUP_ORDER=left|right|together`,
   `XLEROBOT_STARTUP_SPEED` and `XLEROBOT_ARM_MAX_SPEED` (units/s, 0 = off).
+  **Found 2026-11-28: right elbow servo (bus2 ID 3) is faulty** -- torque-on jams the bus, driving it
+  draws ~2 A and collapses the bus2 supply to ~5 V. Replace it. Details in known_issues.md.
+  `python examples/bus_experiments.py` runs automated trials (`-t "move=3 limit=200"`, presets
+  control/single/all; beeps + speaks when a power cycle is needed).
   `python examples/bus_torque_bisect.py` is the bus debugger (auto-picks the right-arm bus):
   `--info` servo settings, `--watch` torque-off hand/cable-flex test, `--wiggle 1 2 ..` moves joints,
   post-mortem tells power loss from data loss. Every transaction is logged to
