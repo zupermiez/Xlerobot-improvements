@@ -132,27 +132,67 @@ side, an inline USB-C PD meter (shows the negotiated profile + min V / peak A)
 beats a DC clamp meter (too slow for cut-out transients, but fine for
 holding current per board).
 
-### Seen: USB-C power bank trips at teleop start (2026-11-27)
+### Open: bus2 drops out at teleop start (2026-11-27, unresolved)
 
-Reference robot on an Anker SOLIX power bank via USB-C PD, 2-wheel keyboard
-teleop. Within 0.2 s of the start-up "move to zero" (both arms leaving a
-folded pose at once), `power.csv` showed one bus at 1476 mA (elbow_flex 1378 mA)
-and sagging to 11.4 V, the other bus already silent, then 4.6 V. That's the
-bank's over-current protection cutting out, not too much power. Then
-`get_observation()` crashed, and `disconnect()` crashed a second time trying to
-disable torque on the dead bus.
+Reference robot: 2-wheel, Anker SOLIX power bank via USB-C PD, keyboard teleop
+with `XLEROBOT_POWER_LOG`. Investigation stopped here; this is the state.
 
-Fixes in both robot classes:
+**Known (measured):**
+- Teleop crashes a few seconds after start, while the soft start is moving the
+  left arm toward its zero pose (shoulder_lift near 90 deg). Reproduced 5+ times.
+- It is always **bus2** (right arm IDs 1-6 + wheels 9/10) that stops answering
+  (`no status packet` / `Incorrect status packet`). bus1 (the moving arm) has
+  never dropped out after the soft start.
+- Just before the dropout, bus1 pulses ~1.0-1.25 A (left elbow_flex) and dips to
+  11.3-11.4 V. bus2 shows no voltage sag (12.0-12.1 V) and draws 0-150 mA. In the
+  last run the held right elbow_flex (ID 3) went 13 -> 72 -> 110 mA in the same
+  sample as the 1 A left-arm pulse, then bus2 went silent.
+- No USB disconnect in the kernel log during dropouts. The serial adapter
+  stays up and only the servos stop answering. bus2 comes back without a replug.
+- Swapping power cables between boards: same result. Two different driver
+  boards on bus2: same or worse (failed sooner).
+- bus2 alone, with no teleop and bus1 idle (`examples/bus_torque_bisect.py`):
+  torque on all of IDs 1-6 plus streamed wheel commands, no errors (about 1300
+  cycles). IDs 1,2,4,5,6 held 15 s each, clean. ID 3 alone 15 s, clean.
+  IDs 1,2,3 held 30 s each, clean.
+- **One** bisect run failed: with IDs 1,2,3 held, ID 3 went 44 -> 71 C in about
+  8 s, 740 read failures, and the other bus2 motors' voltage dropped to 10.4 V.
+  It hasn't been reproduced since. In that run ID 3 sat at 3242. In the clean
+  runs it sat at 3240. Its calibrated max is 3239.
+- The very first crash (no soft start, both arms jumping to zero) did show a supply
+  collapse: bus1 at 1.48 A, then 4.6 V, with bus2 already silent.
 
+**Not known:**
+- Whether the bus2 dropouts are the supply (the power bank briefly cutting or
+  rebalancing an output when bus1 pulls ~1 A), a ground/return-path problem
+  between the two boards, or the right elbow (ID 3) stalling against its hard
+  stop. Each fits some of the data. None is proven.
+- Whether both boards share one bank output or use separate ones (and whether
+  the bank rebalances its ports under load).
+- Why the failing bisect run heated ID 3 and the later identical-order runs didn't.
+  Hypothesis: the joint rests on its mechanical stop 1-3 ticks past the
+  calibrated max, so holding at 3242 makes it stall and at 3240 it stays in
+  the dead zone. Not verified.
+
+**Next tests, if picked up again:**
+- Run teleop with a different 12 V supply (bench PSU or a 5 A+ brick). If it
+  stops failing, it's the supply.
+- `XLEROBOT_STARTUP_ORDER=right` (the right arm moves first). If bus2 now
+  survives and bus1 dies, the moving arm's current is what knocks out the
+  *other* bus. That points to the supply or ground, not a specific servo.
+- Two `bus_torque_bisect.py` runs at once: `--wiggle 2` on the left bus while
+  the right bus is watched (cross-bus test, never run).
+
+**Mitigations already in code (both robot classes):**
 - `robots/xlerobot/slew_limit.py`: arm/head goals ramp instead of jumping. At
-  startup it moves at 30 units/s, left arm + head first and then the right arm.
-  After that it caps at 90 units/s, so a "reset to zero" key is a ramp too.
-  `XLEROBOT_STARTUP_SPEED` / `XLEROBOT_ARM_MAX_SPEED` override these (0 = off).
-- `disconnect()` is best effort: it logs a dead bus, still closes both ports,
-  and lets the original error through.
-
-This lowers the inrush; it doesn't make a 3 A USB-C output enough for driving
-both arms hard. Use a 12 V supply rated 5 A+ per board, or separate outputs per board.
+  startup it moves at 30 units/s, one group at a time (`XLEROBOT_STARTUP_ORDER`
+  left/right/together). After that it caps at 90 units/s. Tune with
+  `XLEROBOT_STARTUP_SPEED` / `XLEROBOT_ARM_MAX_SPEED` (0 = off).
+- `disconnect()` is best effort: a dead bus is logged, both ports still close,
+  and only the original error is raised.
+- `examples/bus_torque_bisect.py`: enables torque one motor at a time
+  (holding position), polls the bus at 50 Hz, and names the motor whose
+  torque-on breaks it. `--wiggle ID` moves one motor. Aborts a hold at 60 C.
 
 ## `Failed to write 'Torque_Enable' on id_=N ... There is no status packet!` on connect
 

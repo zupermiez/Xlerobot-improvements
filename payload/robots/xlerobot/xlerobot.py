@@ -715,7 +715,7 @@ class XLerobot(Robot):
         connect starts where the arm is instead of jumping (power-bank inrush trip)."""
         pos = lambda names: [f"{n}.pos" for n in names]  # noqa: E731
         self._slew = GoalSlewLimiter.from_env(
-            [pos(self.left_arm_motors) + pos(self.head_motors), pos(self.right_arm_motors)]
+            left=pos(self.left_arm_motors) + pos(self.head_motors), right=pos(self.right_arm_motors)
         )
         seed: dict[str, float] = {}
         for bus, names in ((self.bus1, self.left_arm_motors), (self.bus2, self.right_arm_motors)):

@@ -18,6 +18,9 @@ use_degrees=True).
 Env overrides (0 disables that stage):
   XLEROBOT_STARTUP_SPEED  default 30  units/s during the staged startup
   XLEROBOT_ARM_MAX_SPEED  default 90  units/s afterwards
+  XLEROBOT_STARTUP_ORDER  left (default: left arm + head, then right arm)
+                          right (right arm, then left arm + head)
+                          together (everything ramps at once, still slow)
 """
 
 import logging
@@ -53,9 +56,16 @@ class GoalSlewLimiter:
         self.stage_t0: float | None = None
 
     @classmethod
-    def from_env(cls, groups: list[list[str]]) -> "GoalSlewLimiter":
+    def from_env(cls, left: list[str], right: list[str]) -> "GoalSlewLimiter":
+        """left: left arm + head action keys, right: right arm action keys."""
+        order = os.environ.get("XLEROBOT_STARTUP_ORDER", "left").strip().lower()
+        orders = {"left": [left, right], "right": [right, left], "together": [left + right]}
+        if order not in orders:
+            logger.warning(f"XLEROBOT_STARTUP_ORDER={order!r} unknown (left/right/together), using 'left'")
+            order = "left"
+        logger.warning(f"Soft start order: {order}")
         return cls(
-            groups,
+            orders[order],
             startup_speed=_env_speed("XLEROBOT_STARTUP_SPEED", 30.0),
             max_speed=_env_speed("XLEROBOT_ARM_MAX_SPEED", 90.0),
         )

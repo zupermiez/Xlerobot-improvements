@@ -121,12 +121,13 @@ Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
   `configure()` enables torque on the right-arm motors only on bus2 (both
   variants); upstream 2-wheel XLeRobot also configured bus2 twice and never
   bus1 — fixed in this checkout's `xlerobot_2wheels.py`.
-- **Script crashes right as the arms start moving** = the power bank cutting out on
-  inrush (power.csv: current spike, then one bus silent and the other at ~5 V).
-  Both robot classes now soft-start: arm goals ramp slowly, left arm + head
-  first, then the right arm, then capped (`robots/xlerobot/slew_limit.py`).
-  Tune with `XLEROBOT_STARTUP_SPEED` / `XLEROBOT_ARM_MAX_SPEED` (units/s, 0 = off).
-  A USB-C PD bank is still marginal; prefer 12 V at 5 A+ per board.
+- **Teleop crashes a few seconds in with bus2 (right arm + wheels) silent**: open,
+  cause not found (supply vs ground vs right elbow ID 3). Facts, unknowns and next
+  tests are in `docs/known_issues.md` ("Open: bus2 drops out"). Both robot
+  classes soft-start (`robots/xlerobot/slew_limit.py`): arm goals ramp, one arm at a
+  time. Control it with `XLEROBOT_STARTUP_ORDER=left|right|together`,
+  `XLEROBOT_STARTUP_SPEED` and `XLEROBOT_ARM_MAX_SPEED` (units/s, 0 = off).
+  `python examples/bus_torque_bisect.py --port <wheel bus>` finds a motor whose torque-on kills a bus.
 - `joyconrobotics` is an editable install from `../joycon-robotics/joycon-robotics`
   with XLeRobot's modified `*.py` overlaid — reinstalling it from PyPI loses that.
 

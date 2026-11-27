@@ -341,8 +341,8 @@ def age_str(t):
     return col(f"{a:.1f}s", "g" if a < 1 else ("y" if a < 5 else "r"))
 
 
-HDR = (f"{'ID':>3} {'joint':<15}{'mode':<5}{'torq':<5}{'pos':>5} {'calibrated range':<12} {'deg':>6} "
-       f"{'goal':>5} {'vel':>5} {'load%':>6} {'mA':>6} {'V':>5} {'°C':>3} {'status':<10}{'comm':>14} {'age':>5}")
+HDR = (f"{'ID':>3} {'joint':<15}{'°C':>3} {'mode':<5}{'torq':<5}{'pos':>5} {'calibrated range':<12} {'deg':>6} "
+       f"{'goal':>5} {'vel':>5} {'load%':>6} {'mA':>6} {'V':>5} {'status':<10}{'comm':>14} {'age':>5}")
 
 
 def motor_row(m, selected):
@@ -375,8 +375,8 @@ def motor_row(m, selected):
             st = col("calib≠reg".ljust(10), "y", "b")  # offset register differs from calib file
         else:
             st = col("ok".ljust(10), "g")
-        line = (f"{m.id:>3} {name:<15}{mode:<5}{torq}  {r['pos']:>5} {rng} {deg} {r['goal']:>5} {r['vel']:>5} "
-                f"{load} {r['current']:>6.0f} {volt} {temp} {st}")
+        line = (f"{m.id:>3} {name:<15}{temp} {mode:<5}{torq}  {r['pos']:>5} {rng} {deg} {r['goal']:>5} {r['vel']:>5} "
+                f"{load} {r['current']:>6.0f} {volt} {st}")
     tot = m.ok + m.fail
     rate = 100 * m.ok / tot if tot else 0
     lat = f"{sum(m.lat) / len(m.lat):.1f}ms" if m.lat else "-"
