@@ -272,6 +272,21 @@ Their caveat: temperatures read on a busy bus can be garbage ("150 C"). Our "ID 
 After the swap, run from a 12 V supply that can't fold back to 5 V (the bank's 12 V car socket or a
 12 V >= 10 A brick). Never raise `Overload_Torque`/`Torque_Limit` to hide a droop.
 
+**Re-test 2026-12-09** (original ID 3 still fitted, USB-C PD power bank, arms cold after 11 days off;
+logs `debug_logs/20261209_222552_*` and `20261209_222608_*` in the lerobot checkout). Measured:
+- At rest, torque off: all 12 arm servos and both head servos answer, 11.9-12.2 V, 26-29 C. Right elbow 27 C,
+  left elbow 28 C. Wheels 9/10 still don't answer.
+- Hand test (user): the right elbow turns the same as the left, with no stiffness felt.
+- Control, LEFT elbow (bus1 ID 3) driven alone: clean, peak 936 mA, at most 0.5 V dip.
+- RIGHT elbow (bus2 ID 3) driven alone: **failed again, in 0.4 s**. ID 3 never moved (3240 throughout, goal
+  3240 -> 3211). Its current rose 78 -> 156 mA and its load 10 -> 14 %. Within the next ~15 ms ID 1 read
+  **4.4 V**, then the whole bus went silent. It needed a power cycle (back after 16.9 s) and ID 3 came back
+  with torque off. No kernel USB messages.
+- So the fault survived 11 days' rest, starting cold. It is the same signature as 11-27.
+Interpretation (not proven): a free joint by hand plus no motion at low current, then a sudden supply collapse,
+fits an electrical fault inside ID 3 (motor or driver) better than the gearbox friction in the Field Guide
+case. "Feel" misled the Field Guide team twice, though. Either way: replace ID 3.
+
 **Unexplained:** between 23:45 and 23:50 bus2 went fully silent with no torque and no motion. The servos
 came back cooler after a power cycle. Possibly the bank's output switching off at low load. Not tested.
 
