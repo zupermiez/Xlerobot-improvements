@@ -82,6 +82,33 @@ XLEROBOT_POWER_LOG=1 python examples/4_...py             # same telemetry from i
 Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
 3-omniwheel `xlerobot` class expects a third wheel motor and fails on connect.
 
+## Lessons from another team (read before hardware work)
+
+`../Xlerobot-improvements/docs/field_guide_lessons.md` distils the
+[XLeRobot Field Guide](https://github.com/ginagina19992023/xlerobot-field-guide), written by a team
+that ran an XLeRobot for 2 months (VR teleop, recording, training, policy runs). Read it before
+debugging hardware, replacing a servo, recording datasets or training. Their measurements come from
+their robot, so treat them as leads until checked here. The points that apply in every session:
+
+- **Never open a serial port on your own while the robot may be in use, even read-only.** Ask
+  the user first, and check nothing else holds it (`fuser /dev/ttyACM*`). Their assistant opened a
+  bus mid-recording and both arms fell.
+- Separate "code changed", "tested offline" and "verified on the robot" in every status note.
+- **High current at low load is friction, not power.** Their right `elbow_flex` gearbox failed the
+  same way as our bus2 ID 3. Check by hand first: torque off, turn the joint, compare it with the other
+  arm's twin, compare temperatures at rest. **Never raise `Overload_Torque`/`Torque_Limit` to hide a droop.**
+- **Power:** their power station's USB-C ports were too weak. Its 12 V car socket (10 A) or a 12 V
+  mains supply worked. A brownout drops servo voltage; a seizing gearbox on a good supply doesn't.
+- **Replacing a servo:** a new STS3215 is ID 1, so set its ID with it alone on the board. EEPROM writes
+  need `Lock = 0`, then a power cycle to prove they stuck. Back up the calibration file, put every joint
+  at mid-travel, then answer `c` (not plain ENTER) at the calibration prompt.
+- Temperatures read on a busy bus can be garbage. Trust readings from a quiet bus.
+- Every route that moves the arms needs a motion cap, recording included: keep
+  `XLEROBOT_ARM_MAX_SPEED` above 0 (their uncapped reset-to-zero hit a bystander). Stopping drops
+  the arms. The only real e-stop is pulling 12 V.
+- Wheel speed is latched in the servo: a dead program (or a dead bus2, which carries our wheels)
+  leaves the base rolling.
+
 ## Gotchas
 
 - **Joy-Con won't connect? Run `python examples/joycon_doctor.py`.** It fixes
@@ -133,7 +160,8 @@ Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
   time. Control it with `XLEROBOT_STARTUP_ORDER=left|right|together`,
   `XLEROBOT_STARTUP_SPEED` and `XLEROBOT_ARM_MAX_SPEED` (units/s, 0 = off).
   **Found 2026-11-28: right elbow servo (bus2 ID 3) is faulty** -- torque-on jams the bus, driving it
-  draws ~2 A and collapses the bus2 supply to ~5 V. Replace it. Details in known_issues.md.
+  draws ~2 A and collapses the bus2 supply to ~5 V. Replace it. Details in known_issues.md
+  (the Field Guide team had the same joint fail the same way: see the section above).
   `python examples/bus_experiments.py` runs automated trials (`-t "move=3 limit=200"`, presets
   control/single/all; beeps + speaks when a power cycle is needed).
   `python examples/bus_torque_bisect.py` is the bus debugger (auto-picks the right-arm bus):

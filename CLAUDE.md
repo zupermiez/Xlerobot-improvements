@@ -45,7 +45,11 @@ gotcha already found, without re-deriving them.
    actually got copied into the live `lerobot` checkout by
    `install.sh` (`lerobot/src/lerobot/robots/xlerobot/xlerobot.py`
    should match the version in this repo — diff them if unsure).
-5. This repo's `payload/` is the source of truth for the robot
+5. Read `docs/field_guide_lessons.md` before hardware debugging, servo
+   replacement, dataset recording or training. Its section 2 ("Rules for
+   AI agents") applies to every session: in particular, never open a serial
+   port on your own while the robot may be in use, even read-only -- ask first.
+6. This repo's `payload/` is the source of truth for the robot
    class / IK model / joycon override / example scripts. If you fix
    something in the *live* installed copies (under the `lerobot` or
    `joycon-robotics` checkouts in `$XLEROBOT_WORKDIR`), copy the fix
@@ -69,6 +73,8 @@ docs/joycon_teleop_setup.md    — full Joy-Con recipe + manual steps
 docs/keyboard_teleop_setup.md  — keyboard teleop recipe
 docs/known_issues.md           — bugs found + fixes applied
 docs/environment.md            — reference environment + Jetson-vs-laptop decision
+docs/field_guide_lessons.md    — lessons from another team's 2-month XLeRobot field guide
+                                 (servo failure, power, bus safety, recording, training)
 ```
 
 ## Conventions

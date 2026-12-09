@@ -259,6 +259,19 @@ fallback level), and recovery sometimes needs several power cycles. The first cr
 bus1 at 1.48 A, then 4.6 V. A healthy STS3215 can draw ~2.7 A at stall, so this would trip on healthy
 servos too. Untested with a healthy servo pulling ~2 A (e.g. one stalled against a hand).
 
+**Cross-check, 2026-12-09: the XLeRobot Field Guide** (`docs/field_guide_lessons.md`, section 1) reports
+the same fault on another robot: right `elbow_flex` gearbox friction, high current at low load, servo
+heating, the arm drooping and recovering. They also blamed the supply and an adapter board first, and fixed
+it by replacing the servo. Their supply held 12.3 V during the fault (12 V mains). They also found the power
+station's USB-C ports too weak and used its 12 V car socket (10 A) instead. This corroborates both suspects
+here but proves nothing about our robot. Steps from their guide that need no spare:
+- Torque off, turn the right elbow by hand and compare it with the left elbow (a healthy one turns freely).
+- Compare the two elbows' temperatures at rest, read on a quiet bus. Their bad joint was 12-17 C hotter.
+Their caveat: temperatures read on a busy bus can be garbage ("150 C"). Our "ID 3 44 -> 71 C" reading
+(11-27, 740 read errors) is unconfirmed for that reason.
+After the swap, run from a 12 V supply that can't fold back to 5 V (the bank's 12 V car socket or a
+12 V >= 10 A brick). Never raise `Overload_Torque`/`Torque_Limit` to hide a droop.
+
 **Unexplained:** between 23:45 and 23:50 bus2 went fully silent with no torque and no motion. The servos
 came back cooler after a power cycle. Possibly the bank's output switching off at low load. Not tested.
 
