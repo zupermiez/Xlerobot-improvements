@@ -283,6 +283,10 @@ logs `debug_logs/20261209_222552_*` and `20261209_222608_*` in the lerobot check
   **4.4 V**, then the whole bus went silent. It needed a power cycle (back after 16.9 s) and ID 3 came back
   with torque off. No kernel USB messages.
 - So the fault survived 11 days' rest, starting cold. It is the same signature as 11-27.
+- Every other motor moved alone (+-300 ticks toward mid, only the mover torqued), all clean, no V drop:
+  left 1-6 + head 7/8 (`20261209_222933_*`), right 1, 2, 4, 5, 6 (`20261209_223052_*`). Peaks 13-46 mA,
+  except the left elbow at 904 mA. Following lag was 19-28 ticks, except **left wrist_roll (bus1 ID 5) at 191
+  ticks** (13 mA, 10 % load); the right wrist_roll lagged 20. Cause unknown; not a fault yet, worth watching.
 Interpretation (not proven): a free joint by hand plus no motion at low current, then a sudden supply collapse,
 fits an electrical fault inside ID 3 (motor or driver) better than the gearbox friction in the Field Guide
 case. "Feel" misled the Field Guide team twice, though. Either way: replace ID 3.
