@@ -160,7 +160,8 @@ their robot, so treat them as leads until checked here. The points that apply in
   time. Control it with `XLEROBOT_STARTUP_ORDER=left|right|together`,
   `XLEROBOT_STARTUP_SPEED` and `XLEROBOT_ARM_MAX_SPEED` (units/s, 0 = off).
   **Found 2026-11-28: right elbow servo (bus2 ID 3) is faulty** -- torque-on jams the bus, driving it
-  draws ~2 A and collapses the bus2 supply to ~5 V. Replace it. Details in known_issues.md
+  draws ~2 A and collapses the bus2 supply to ~5 V. **Replaced 2026-12-12**; bench tests clean, full teleop
+  not yet verified. Details in known_issues.md
   (the Field Guide team had the same joint fail the same way: see the section above).
   `python examples/bus_experiments.py` runs automated trials (`-t "move=3 limit=200"`, presets
   control/single/all; beeps + speaks when a power cycle is needed).

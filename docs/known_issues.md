@@ -304,6 +304,13 @@ left over and it sits at ~2680, so torque-on before calibration would jump it ~5
   not a hardware fault. Turn wrist_roll through its full range when recalibrating.
 - Wheels 9/10 still don't answer.
 
+**2026-12-12, after calibration (USB-C PD supply):** the new ID 3 limits match the calibration file (852-3054),
+and both wrist_rolls now span 0-4095. New ID 3: moved alone clean (peak 110 mA), held clean (110 mA), and moved
+with the whole right arm clean (143 mA), with no voltage dip (`debug_logs/20261212_201529_*`). Wheels 9/10
+answer again (cause of the silence not known; the user had been working on the wiring) and spin both ways at
+300 steps/s with their wheels off the floor: ~50 deg in 2 s each way, 26-46 mA, >= 11.8 V, no read errors.
+**Bench tests pass. Not yet verified: a full teleop run with both arms plus base, which is the original failure.**
+
 **Unexplained:** between 23:45 and 23:50 bus2 went fully silent with no torque and no motion. The servos
 came back cooler after a power cycle. Possibly the bank's output switching off at low load. Not tested.
 
