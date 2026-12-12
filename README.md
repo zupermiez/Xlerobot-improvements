@@ -23,6 +23,10 @@ Then follow the printed next steps (Bluetooth pairing, plugging in
 motor boards — these are physical steps that can't be scripted). Full
 detail in `docs/joycon_teleop_setup.md` and `docs/keyboard_teleop_setup.md`.
 
+**Remote teleop** (robot at home, Joy-Cons on another laptop anywhere, over Tailscale):
+`scripts/install_remote_host.sh` on the robot laptop, `scripts/install_remote_client.sh` on the
+other, then `xlerobot-remote`. See `docs/remote_teleop.md` (tested offline, not yet on the robot).
+
 Check your setup at any point with:
 ```bash
 ./scripts/verify.sh

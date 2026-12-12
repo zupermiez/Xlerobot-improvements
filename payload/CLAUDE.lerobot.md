@@ -84,6 +84,26 @@ XLEROBOT_POWER_LOG=1 python examples/4_...py             # same telemetry from i
 Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
 3-omniwheel `xlerobot` class expects a third wheel motor and fails on connect.
 
+## Remote teleop (from anywhere, 2-wheel only)
+
+`../Xlerobot-improvements/docs/remote_teleop.md` has the full guide. In short: the robot laptop runs
+`examples/remote_host.py` (systemd user service `xlerobot-remote-host`, installed by
+`scripts/install_remote_host.sh`), the remote laptop runs `xlerobot-remote` (= `examples/remote_client.py`).
+They talk over Tailscale: UDP 7200 carries Joy-Con intent, :8080 serves the dashboard and websocket,
+:8889 serves WebRTC video from MediaMTX. Code: `src/lerobot/robots/xlerobot_2wheels/remote/`. The
+supervisor there is the only thread touching the serial ports. It never exits on bus errors: it
+recovers the bus, and the operator must Engage again.
+
+- **While the service runs it owns `/dev/ttyACM*`.** Stop it before local teleop, `motor_dashboard.py`
+  or bus tools: `systemctl --user stop xlerobot-remote-host`. The web dashboard replaces the motor
+  dashboard during remote sessions.
+- Try it without hardware: `python examples/remote_host.py --fake --camera test=test` +
+  `python examples/remote_client.py localhost --fake-joycons`. Offline tests: `tests/remote/`.
+- Status 2026-12-12: tested offline only (fake robot, lossy-link proxy, mocked serial). Not yet run on the
+  robot, real cameras or over the internet.
+- `examples/7_*` still has its own copy of the teleop classes. `remote/teleop_logic.py` repeats the
+  same arm math (a test checks it). Head and base speeds there are per-second instead of per-loop.
+
 ## Lessons from another team (read before hardware work)
 
 `../Xlerobot-improvements/docs/field_guide_lessons.md` distils the

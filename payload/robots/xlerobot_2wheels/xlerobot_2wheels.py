@@ -292,7 +292,9 @@ class XLerobot2Wheels(Robot):
             self._drop_motors(bus, missing_names)
             bus.set_timeout()
 
-    def connect(self, calibrate: bool = True) -> None:
+    def connect(self, calibrate: bool = True, interactive: bool = True) -> None:
+        """interactive=False (services, remote host): never prompt. The calibration file is restored
+        without asking, and a missing or unusable file raises instead of starting calibration."""
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
 
@@ -317,8 +319,12 @@ class XLerobot2Wheels(Robot):
         # Check if calibration file exists and ask user if they want to restore it
         if self.calibration_fpath.is_file():
             logger.info(f"Calibration file found at {self.calibration_fpath}")
-            user_input = input(
-                f"Press ENTER to restore calibration from file, or type 'c' and press ENTER to run manual calibration: "
+            user_input = (
+                input(
+                    f"Press ENTER to restore calibration from file, or type 'c' and press ENTER to run manual calibration: "
+                )
+                if interactive
+                else ""
             )
             if user_input.strip().lower() != "c":
                 logger.info("Attempting to restore calibration from file...")
@@ -336,6 +342,11 @@ class XLerobot2Wheels(Robot):
                     
                 except Exception as e:
                     logger.warning(f"Failed to restore calibration from file: {e}")
+                    if not interactive:
+                        raise RuntimeError(
+                            f"{self}: couldn't restore calibration from {self.calibration_fpath} ({e}). "
+                            "Calibrate with a local teleop script first."
+                        ) from e
                     if calibrate:
                         logger.info("Proceeding with manual calibration...")
                         self.calibrate()
@@ -343,6 +354,11 @@ class XLerobot2Wheels(Robot):
                 logger.info("User chose manual calibration...")
                 if calibrate:
                     self.calibrate()
+        elif not interactive:
+            raise RuntimeError(
+                f"{self}: no calibration file at {self.calibration_fpath}. Calibration needs someone at the "
+                "robot: run a local teleop script (e.g. examples/7_xlerobot_2wheels_teleop_joycon.py) once."
+            )
         elif calibrate:
             logger.info("No calibration file found, proceeding with manual calibration...")
             self.calibrate()
@@ -836,6 +852,108 @@ class XLerobot2Wheels(Robot):
             **head_pos,
             **base_goal_vel,
         }
+
+    # ------------------------------------------------------------------ recovery (remote host)
+    # Used by the remote-teleop supervisor (remote/supervisor.py) so a bus dropout is recovered
+    # in place instead of ending the session. Not used by the local teleop scripts.
+
+    def bus_by_name(self, name: str) -> FeetechMotorsBus:
+        return {"bus1": self.bus1, "bus2": self.bus2}[name]
+
+    def active_buses(self) -> dict[str, FeetechMotorsBus]:
+        return {n: b for n, b in (("bus1", self.bus1), ("bus2", self.bus2)) if b.motors}
+
+    def probe_bus(self, name: str) -> bool:
+        """True if every arm motor on that bus answers a position read right now."""
+        bus = self.bus_by_name(name)
+        arm = [m for m in bus.motors if "_arm_" in m] or list(bus.motors)
+        if not arm or not bus.is_connected:
+            return False
+        try:
+            bus.sync_read("Present_Position", arm, num_retry=1)
+            return True
+        except Exception:
+            return False
+
+    def _find_port_for(self, name: str) -> str | None:
+        """The serial port carrying this bus now: its configured port if the bus's own ids answer
+        there, else another /dev/ttyACM* not held by the other bus (USB re-enumeration after a
+        replug can rename ttyACM1 -> ttyACM2)."""
+        import glob
+
+        import scservo_sdk as scs
+
+        bus = self.bus_by_name(name)
+        other = self.bus2 if name == "bus1" else self.bus1
+        only_ids = self._BUS1_ONLY_IDS if name == "bus1" else self._BUS2_ONLY_IDS
+        arm_ids = [m.id for n, m in bus.motors.items() if "_arm_" in n]
+        candidates = [bus.port] + sorted(p for p in glob.glob("/dev/ttyACM*") if p not in (bus.port, other.port))
+        for port in candidates:
+            ph = scs.PortHandler(port)
+            try:
+                if not ph.openPort():
+                    continue
+                ph.setBaudRate(1_000_000)
+                pk = scs.PacketHandler(0)
+                answers = {i for i in set(only_ids) | set(arm_ids) if any(pk.ping(ph, i)[1] == scs.COMM_SUCCESS for _ in range(2))}
+            except Exception:
+                continue
+            finally:
+                ph.closePort()
+            # The configured port only needs its arm to answer; a different port must also show
+            # this bus's own ids (both arms are ids 1-6, so arm ids alone can't tell boards apart).
+            if set(arm_ids) <= answers and (port == bus.port or answers & set(only_ids)):
+                return port
+        return None
+
+    def _configure_bus(self, name: str) -> None:
+        """configure() for one bus. Before torque-on, Goal_Position is set to the present
+        position so a servo that power-cycled (goal reset) or kept an old goal can't jump."""
+        bus = self.bus_by_name(name)
+        bus.disable_torque(num_retry=2)
+        bus.configure_motors()
+        pos_motors = [m for m in bus.motors if not m.startswith("base")]
+        for m in pos_motors:
+            bus.write("Operating_Mode", m, OperatingMode.POSITION.value)
+            bus.write("P_Coefficient", m, 16)
+            bus.write("I_Coefficient", m, 0)
+            bus.write("D_Coefficient", m, 43)
+        for m in bus.motors:
+            if m.startswith("base"):
+                bus.write("Operating_Mode", m, OperatingMode.VELOCITY.value)
+        if pos_motors:
+            present = bus.sync_read("Present_Position", pos_motors, num_retry=2)
+            bus.sync_write("Goal_Position", present, num_retry=2)
+        if name == "bus1":
+            bus.enable_torque(num_retry=3)
+        elif self.right_arm_motors:
+            bus.enable_torque(self.right_arm_motors, num_retry=3)
+        if self._slew is not None and pos_motors:
+            self._slew.seed({f"{k}.pos": v for k, v in present.items()})
+
+    def reconnect_bus(self, name: str) -> None:
+        """Close and reopen one bus (finding it again if its port was renamed), check its motors,
+        reconfigure it and torque its arm on at the present pose. Raises if it isn't back yet;
+        the caller retries with backoff."""
+        bus = self.bus_by_name(name)
+        try:
+            bus.port_handler.closePort()
+        except Exception:
+            pass
+        port = self._find_port_for(name)
+        if port is None:
+            raise ConnectionError(f"{name}: no serial port answers with its motors yet")
+        if port != bus.port:
+            logger.warning(f"{self}: {name} moved from {bus.port} to {port} (USB re-enumerated)")
+            bus.port = port
+            bus.port_handler.setPortName(port)
+        self._connect_bus_tolerant(bus)
+        if name == "bus1":
+            self.head_motors = [m for m in self.bus1.motors if m.startswith("head")]
+        else:
+            self.base_motors = [m for m in self.bus2.motors if m.startswith("base")]
+        self._configure_bus(name)
+        logger.warning(f"{self}: {name} ({bus.port}) reconnected and reconfigured")
 
     def stop_base(self):
         if not self.base_motors:

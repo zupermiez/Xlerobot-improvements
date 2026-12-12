@@ -1,0 +1,395 @@
+"""Offline tests for XLeRobot remote teleop (no robot, no Joy-Cons, no network beyond localhost)."""
+
+import socket
+import time
+
+import pytest
+
+from lerobot.robots.xlerobot_2wheels.remote.fake_robot import FakeXLerobot2Wheels
+from lerobot.robots.xlerobot_2wheels.remote.protocol import HandIntent, Intent, IntentReceiver, IntentSender
+from lerobot.robots.xlerobot_2wheels.remote.supervisor import (
+    ENGAGED, FAULT, READY, RECOVERING, Supervisor, SupervisorConfig,
+)
+
+POSE = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+class FakeRx:
+    """IntentReceiver stand-in with a controllable clock-free age."""
+
+    def __init__(self):
+        self.intent = None
+        self._age = float("inf")
+        self.peer, self.sessions, self.received, self.dropped_stale = None, 0, 0, 0
+        self.state_fn = None
+        self.seq = 0
+
+    def feed(self, sid="s1", left=True, right=True, rbtn=(), lbtn=(), req=None, age=0.0):
+        self.seq += 1
+        self.intent = Intent(sid, self.seq, 0.0, HandIntent(left, POSE, 10.0, frozenset(lbtn)),
+                             HandIntent(right, POSE, 20.0, frozenset(rbtn)), 0, dict(req or {}))
+        self._age = age
+
+    def latest(self):
+        return self.intent
+
+    def age(self):
+        return self._age
+
+
+def make(**cfg):
+    robot = FakeXLerobot2Wheels()
+    rx = FakeRx()
+    sup = Supervisor(robot, rx, SupervisorConfig(backoff_s=(0.0,), park_file=cfg.pop("park_file", None) or
+                                                 "/nonexistent/park.json", **cfg))
+    sup.step(0.02)  # CONNECTING -> READY
+    assert sup.state == READY, sup.reason
+    return sup, robot, rx
+
+
+def engage(sup, rx):
+    rx.feed()
+    sup.command("engage")
+    sup.step(0.02)
+    assert sup.state == ENGAGED, sup.reason
+
+
+def test_engage_needs_live_client():
+    sup, robot, rx = make()
+    sup.command("engage")
+    sup.step(0.02)
+    assert sup.state == READY  # no intent yet
+    rx.feed(left=False, right=False)
+    sup.command("engage")
+    sup.step(0.02)
+    assert sup.state == READY  # no Joy-Con streaming
+    engage(sup, rx)
+
+
+def test_ready_sends_zero_base_and_no_arm_goals():
+    sup, robot, rx = make()
+    rx.feed(rbtn={"y"})
+    sup.step(0.02)
+    last = robot.actions[-1]
+    assert last == {"x.vel": 0.0, "theta.vel": 0.0}
+
+
+def test_engaged_drives_base_and_stale_stops_it():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    for _ in range(10):
+        rx.feed(rbtn={"y"})
+        sup.step(0.02)
+    assert robot.actions[-1]["x.vel"] > 0
+    assert "left_arm_gripper.pos" in robot.actions[-1]
+    rx._age = 0.5  # packets stopped arriving
+    sup.step(0.02)
+    assert robot.actions[-1]["x.vel"] == 0.0
+    assert "left_arm_gripper.pos" not in robot.actions[-1]  # arms hold (no new goals)
+    assert sup.state == ENGAGED
+    rx._age = 1.5
+    sup.step(0.02)
+    assert sup.state == READY
+
+
+def test_base_speed_is_capped():
+    sup, robot, rx = make(max_lin=0.15)
+    engage(sup, rx)
+    for _ in range(200):
+        rx.feed(rbtn={"y"})
+        sup.step(0.02)
+    assert robot.actions[-1]["x.vel"] == pytest.approx(0.15)
+
+
+def test_new_client_session_disengages_and_baselines_requests():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    rx.feed(sid="s2", req={"engage": 5})
+    sup.step(0.02)
+    assert sup.state == READY
+    sup.step(0.02)
+    assert sup.state == READY  # counter 5 was a baseline, not a press
+    rx.feed(sid="s2", req={"engage": 6})
+    sup.step(0.02)
+    assert sup.state == ENGAGED
+
+
+def test_transient_bus_error_keeps_engaged():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    robot.fail_bus("bus1", 1)  # one dropped packet; probes pass afterwards
+    rx.feed()
+    sup.step(0.02)
+    assert sup.state == ENGAGED
+
+
+def test_unplugged_bus_recovers_and_needs_reengage():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    robot.unplug("bus2")
+    rx.feed()
+    sup.step(0.02)
+    assert sup.state == RECOVERING and sup.down == {"bus2"}
+    for _ in range(3):
+        sup.step(0.02)
+    assert sup.state == RECOVERING  # still unplugged, retrying, never raising
+    robot.replug("bus2")
+    sup.step(0.02)
+    assert sup.state == READY and robot.reconnects["bus2"] == 1
+    rx.feed()
+    sup.step(0.02)
+    assert sup.state == READY  # never re-engages on its own
+
+
+def test_missing_calibration_is_fault_not_crash():
+    robot = FakeXLerobot2Wheels()
+
+    def no_cal(**kw):
+        raise RuntimeError("no calibration file at /x.json")
+
+    robot.connect = no_cal
+    sup = Supervisor(robot, FakeRx(), SupervisorConfig(backoff_s=(0.0,)))
+    sup.step(0.02)
+    assert sup.state == FAULT and "calibration" in sup.reason
+
+
+def test_connect_retries_until_board_answers():
+    robot = FakeXLerobot2Wheels()
+    calls = {"n": 0}
+
+    def flaky(**kw):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ConnectionError("Could not connect on port '/dev/ttyACM1'")
+        robot.is_connected = True
+
+    robot.connect = flaky
+    sup = Supervisor(robot, FakeRx(), SupervisorConfig(backoff_s=(0.0,)))
+    for _ in range(3):
+        sup.step(0.02)
+    assert sup.state == READY
+
+
+def test_overheated_arm_disengages():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    robot.registers["Present_Temperature"] = 70
+    for _ in range(12):  # telemetry rotates through registers
+        rx.feed()
+        sup.step(0.02)
+    assert sup.state == READY and "°C" in sup.reason
+    sup.command("engage")
+    rx.feed()
+    sup.step(0.02)
+    assert sup.state == READY
+
+
+def test_home_holds_zero_pose(tmp_path):
+    sup, robot, rx = make(park_file=tmp_path / "park.json")
+    engage(sup, rx)
+    sup.command("home")
+    sup.step(0.02)
+    assert sup.state == READY
+    assert robot.actions[-1]["right_arm_elbow_flex.pos"] == 0.0
+    sup.command("save_park")
+    sup.step(0.02)
+    assert (tmp_path / "park.json").is_file()
+
+
+def test_udp_link_roundtrip_and_stale_drop():
+    rx = IntentReceiver(port=0, bind="127.0.0.1", state_fn=lambda: ("READY", "", 50.0))
+    try:
+        tx = IntentSender("127.0.0.1", rx.port)
+        tx.send(HandIntent(True, POSE, 1.0), HandIntent(), 0, {"engage": 1})
+        deadline = time.monotonic() + 2
+        while rx.latest() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert rx.latest().req == {"engage": 1} and rx.latest().left.ok
+        # an old datagram from the same session is ignored
+        old = Intent(tx.sid, 0, 0.0).encode()
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(old, ("127.0.0.1", rx.port))
+        time.sleep(0.1)
+        assert rx.latest().seq == 1 and rx.dropped_stale == 1
+        deadline = time.monotonic() + 2
+        while tx.rtt_ms is None and time.monotonic() < deadline:
+            tx.poll()
+            time.sleep(0.01)
+        assert tx.rtt_ms is not None and tx.last_ack["st"] == "READY"
+    finally:
+        rx.close()
+
+
+def test_arm_mapping_matches_local_script():
+    """Same numbers as SimpleTeleopArm.handle_joycon_input in examples/7_..._joycon.py."""
+    from lerobot.model.SO101Robot import SO101Kinematics
+    from lerobot.robots.xlerobot_2wheels.remote.teleop_logic import ArmMapper
+
+    pose = (0.02, 0.01, 0.03, 0.2, -0.1, 0.0)
+    out = ArmMapper("right").update(pose, 33.0)
+    j2, j3 = SO101Kinematics().inverse_kinematics(0.1629 + 0.02, 0.1131 + 0.03)
+    assert out["right_arm_shoulder_pan.pos"] == pytest.approx(0.01 * 250)
+    assert out["right_arm_shoulder_lift.pos"] == pytest.approx(j2)
+    assert out["right_arm_elbow_flex.pos"] == pytest.approx(j3)
+    assert out["right_arm_wrist_flex.pos"] == pytest.approx(-j2 - j3 + (0.1 * 60 + 10))
+    assert out["right_arm_wrist_roll.pos"] == pytest.approx(0.2 * 45)
+    assert out["right_arm_gripper.pos"] == 33.0
+
+
+def test_lost_joycon_disengages():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    rx.feed(right=False)
+    sup.step(0.02)
+    assert sup.state == READY and "right Joy-Con" in sup.reason
+    assert robot.actions[-1]["x.vel"] == 0.0
+
+
+class LossyProxy:
+    """UDP forwarder client<->host adding delay, jitter and loss (an unprivileged `tc netem`)."""
+
+    def __init__(self, target_port, delay=0.08, jitter=0.02, loss=0.05, seed=1):
+        import heapq
+        import random
+        import threading
+
+        self.rng = random.Random(seed)
+        self.delay, self.jitter, self.loss = delay, jitter, loss
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.settimeout(0.01)
+        self.port = self.sock.getsockname()[1]
+        self.target = ("127.0.0.1", target_port)
+        self.client = None
+        self.cut = False
+        self.q, self.heapq, self.lock = [], heapq, threading.Lock()
+        self.n = 0
+        self.running = True
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while self.running:
+            try:
+                raw, addr = self.sock.recvfrom(4096)
+                if addr != self.target:
+                    self.client = addr
+                dest = self.target if addr != self.target else self.client
+                if not self.cut and self.rng.random() >= self.loss:
+                    when = time.monotonic() + max(0.0, self.rng.gauss(self.delay / 2, self.jitter / 2))
+                    self.n += 1
+                    self.heapq.heappush(self.q, (when, self.n, raw, dest))
+            except TimeoutError:
+                pass
+            now = time.monotonic()
+            while self.q and self.q[0][0] <= now:
+                _, _, raw, dest = self.heapq.heappop(self.q)
+                self.sock.sendto(raw, dest)
+
+
+def test_end_to_end_over_lossy_link():
+    import threading
+
+    from lerobot.robots.xlerobot_2wheels.remote.joycon_source import FakeHand
+
+    robot = FakeXLerobot2Wheels()
+    rx = IntentReceiver(port=0, bind="127.0.0.1")
+    sup = Supervisor(robot, rx, SupervisorConfig(backoff_s=(0.0,), park_file="/nonexistent/p.json"))
+    threading.Thread(target=sup.run, daemon=True).start()
+    proxy = LossyProxy(rx.port, delay=0.08, jitter=0.02, loss=0.05)
+    tx = IntentSender("127.0.0.1", proxy.port)
+    left, right = FakeHand("left"), FakeHand("right")
+    right.buttons = {"y"}
+    req = {"engage": 0}
+    stop_sending = threading.Event()
+
+    def client():
+        while not stop_sending.is_set():
+            li, _ = left.read()
+            ri, _ = right.read()
+            tx.send(li, ri, 0, req)
+            time.sleep(1 / 60)
+
+    th = threading.Thread(target=client, daemon=True)
+    th.start()
+    try:
+        time.sleep(0.5)
+        req["engage"] += 1  # rides along in every packet: survives the 5% loss
+        deadline = time.monotonic() + 3
+        while sup.state != ENGAGED and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert sup.state == ENGAGED, sup.reason
+        time.sleep(1.5)
+        assert robot.vel["x.vel"] > 0.05  # driving forward despite delay + loss
+        assert 50 < tx.rtt_ms < 200, tx.rtt_ms
+        proxy.cut = True  # network gone
+        t_cut = time.monotonic()
+        while robot.vel["x.vel"] != 0.0 and time.monotonic() - t_cut < 2:
+            time.sleep(0.005)
+        stopped_after = time.monotonic() - t_cut
+        print(f"    rtt {tx.rtt_ms:.0f} ms, base stopped {stopped_after * 1000:.0f} ms after the link was cut")
+        assert robot.vel["x.vel"] == 0.0
+        assert stopped_after < 0.25 + 0.1 + 0.05, stopped_after  # base_stale + one-way delay + a tick
+        time.sleep(1.2)
+        assert sup.state == READY  # disengaged after arm_stale_s
+    finally:
+        stop_sending.set()
+        sup.stop()
+        proxy.running = False
+        rx.close()
+
+
+def test_real_reconnect_bus_finds_renamed_port_and_holds_pose(tmp_path, monkeypatch=None):
+    """XLerobot2Wheels.reconnect_bus with the serial layer mocked: bus2 came back as ttyACM2."""
+    import os
+    from unittest import mock
+
+    import scservo_sdk as scs
+
+    os.environ["XLEROBOT_DEBUG_DIR"] = str(tmp_path)
+    from lerobot.robots.xlerobot_2wheels import XLerobot2Wheels, XLerobot2WheelsConfig
+
+    robot = XLerobot2Wheels(XLerobot2WheelsConfig(id="test_reconnect", calibration_dir=tmp_path, cameras={}))
+    answering = {"/dev/ttyACM0": {1, 2, 3, 4, 5, 6, 7, 8}, "/dev/ttyACM2": {1, 2, 3, 4, 5, 6, 9, 10}}
+
+    class PH:
+        def __init__(self, port):
+            self.port = port
+
+        def openPort(self):
+            return self.port in answering
+
+        def setBaudRate(self, b):
+            return True
+
+        def closePort(self):
+            pass
+
+    class PK:
+        def __init__(self, *_):
+            pass
+
+        def ping(self, ph, i):
+            return (777, scs.COMM_SUCCESS if i in answering.get(ph.port, ()) else -1001, 0)
+
+    calls = []
+    bus = robot.bus2
+    present = {m: 12.5 for m in bus.motors if not m.startswith("base")}
+    with mock.patch.object(scs, "PortHandler", PH), mock.patch.object(scs, "PacketHandler", PK), \
+         mock.patch("glob.glob", return_value=["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM2"]), \
+         mock.patch.object(bus, "connect", side_effect=lambda *a, **k: calls.append(("connect", bus.port))), \
+         mock.patch.object(bus, "disable_torque", side_effect=lambda *a, **k: calls.append(("torque_off",))), \
+         mock.patch.object(bus, "configure_motors", side_effect=lambda *a, **k: None), \
+         mock.patch.object(bus, "write", side_effect=lambda *a, **k: None), \
+         mock.patch.object(bus, "sync_read", side_effect=lambda reg, motors, **k: {m: present[m] for m in motors}), \
+         mock.patch.object(bus, "sync_write", side_effect=lambda reg, vals, **k: calls.append((reg, dict(vals)))), \
+         mock.patch.object(bus, "enable_torque", side_effect=lambda motors=None, **k: calls.append(("torque_on", motors))), \
+         mock.patch.object(bus.port_handler, "closePort", side_effect=lambda: None):
+        robot.reconnect_bus("bus2")
+
+    assert bus.port == "/dev/ttyACM2" and bus.port_handler.port_name == "/dev/ttyACM2"
+    assert calls[0] == ("connect", "/dev/ttyACM2")
+    goal = [c for c in calls if c[0] == "Goal_Position"]
+    assert goal and goal[0][1] == present  # goal = present pose before torque comes on
+    order = [c[0] for c in calls]
+    assert order.index("Goal_Position") < order.index("torque_on")
+    torque = [c for c in calls if c[0] == "torque_on"][0][1]
+    assert torque == robot.right_arm_motors and not any("wheel" in m for m in torque)

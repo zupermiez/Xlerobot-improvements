@@ -63,6 +63,10 @@ cp "$REPO_ROOT"/payload/model/SO101Robot.py lerobot/src/lerobot/model/
 mkdir -p lerobot/src/lerobot/robots/xlerobot_2wheels
 cp "$REPO_ROOT"/payload/robots/xlerobot_2wheels/*.py "$REPO_ROOT"/payload/robots/xlerobot_2wheels/README.md \
     lerobot/src/lerobot/robots/xlerobot_2wheels/
+# Remote teleop package (supervisor, dashboard, video) + its offline tests -- docs/remote_teleop.md
+mkdir -p lerobot/src/lerobot/robots/xlerobot_2wheels/remote lerobot/tests/remote
+cp -r "$REPO_ROOT"/payload/robots/xlerobot_2wheels/remote/. lerobot/src/lerobot/robots/xlerobot_2wheels/remote/
+cp "$REPO_ROOT"/payload/tests/remote/*.py lerobot/tests/remote/
 # The 2-wheel class + examples import precise_sleep; older lerobot (<=0.4.1) only has busy_wait
 if ! grep -q "precise_sleep" lerobot/src/lerobot/utils/robot_utils.py; then
     printf '\n\nprecise_sleep = busy_wait\n' >> lerobot/src/lerobot/utils/robot_utils.py

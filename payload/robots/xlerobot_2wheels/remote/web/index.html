@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XLeRobot remote</title>
+<style>
+  :root { --bg:#111418; --panel:#1a1f25; --line:#2a313a; --text:#e6e9ed; --dim:#8b949e;
+          --ok:#3fb950; --warn:#d29922; --bad:#f85149; --info:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.35 system-ui, sans-serif; }
+  .num { font-variant-numeric:tabular-nums; font-family:ui-monospace, monospace; }
+  header { display:flex; gap:16px; align-items:center; padding:8px 14px; background:var(--panel);
+           border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  #state { font-weight:700; padding:4px 12px; border-radius:6px; letter-spacing:.04em; }
+  #reason { color:var(--dim); flex:1; min-width:200px; }
+  .pill { display:inline-flex; align-items:center; gap:6px; color:var(--dim); }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--bad); display:inline-block; }
+  .dot.on { background:var(--ok); }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:12px; padding:12px; }
+  #videos { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:auto auto; gap:8px; }
+  .cam { position:relative; background:#000; border:1px solid var(--line); border-radius:6px;
+         aspect-ratio:4/3; overflow:hidden; cursor:pointer; }
+  .cam.main { grid-column:1 / span 2; cursor:default; }
+  .cam iframe { width:100%; height:100%; border:0; pointer-events:none; }
+  .cam label { position:absolute; left:8px; top:6px; background:#000a; padding:1px 6px; border-radius:4px;
+               font-size:12px; }
+  #novideo { color:var(--dim); padding:40px; text-align:center; border:1px dashed var(--line); border-radius:6px; }
+  aside { display:flex; flex-direction:column; gap:12px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; }
+  h2 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  button { background:#262d36; color:var(--text); border:1px solid var(--line); border-radius:6px;
+           padding:9px; font-size:14px; cursor:pointer; }
+  button:hover { border-color:var(--info); }
+  button.big { grid-column:span 2; padding:14px; font-size:16px; font-weight:700; }
+  #engage { background:#1f3d2a; border-color:var(--ok); }
+  #engage.on { background:#3a2a12; border-color:var(--warn); }
+  #stop { background:#4a1a1a; border-color:var(--bad); }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th, td { text-align:right; padding:2px 4px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; }
+  .warn { color:var(--warn); } .bad { color:var(--bad); font-weight:700; } .stale { color:var(--dim); }
+  #events { font-size:12px; max-height:180px; overflow:auto; color:var(--dim); }
+  #events div { padding:1px 0; border-bottom:1px solid #222; }
+  #speed button.sel { border-color:var(--info); background:#1c2d44; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <span id="state">…</span>
+  <span id="reason">connecting to robot…</span>
+  <span class="pill num" id="hz">– Hz</span>
+  <span class="pill num" id="link">link –</span>
+  <span class="pill"><span class="dot" id="jl"></span>L</span>
+  <span class="pill"><span class="dot" id="jr"></span>R</span>
+  <span class="pill" id="ws"><span class="dot" id="wsdot"></span>dashboard</span>
+  <span class="pill num" id="clock" title="Your clock. A 'test' camera shows the robot's clock when the frame was made: the difference is the video latency."></span>
+</header>
+<main>
+  <div>
+    <div id="videos"></div>
+    <div id="novideo" hidden></div>
+  </div>
+  <aside>
+    <section>
+      <div class="btns">
+        <button id="engage" class="big" onclick="toggleEngage()">ENGAGE <small>(E)</small></button>
+        <button id="stop" class="big" onclick="send('stop')">STOP <small>(Space)</small></button>
+        <button onclick="send('home')">Home pose</button>
+        <button id="park" onclick="send('park')">Park</button>
+        <button onclick="if(confirm('Save the arms\' current pose as the park pose?')) send('save_park')">Save as park</button>
+        <button onclick="send('reconnect')">Reconnect buses</button>
+      </div>
+    </section>
+    <section>
+      <h2>Base speed</h2>
+      <div class="btns" id="speed"></div>
+    </section>
+    <section>
+      <h2>Motors</h2>
+      <table class="num">
+        <thead><tr><th>motor</th><th>pos</th><th>°C</th><th>V</th><th>mA</th><th>load%</th><th>flags</th></tr></thead>
+        <tbody id="motors"></tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Events</h2>
+      <div id="events" class="num"></div>
+    </section>
+  </aside>
+</main>
+<script>
+const COLORS = { READY:"#1c2d44", ENGAGED:"#1f3d2a", RECOVERING:"#3a2a12", CONNECTING:"#2a2a2a", FAULT:"#4a1a1a" };
+let ws, snap = {}, speedBuilt = false;
+const $ = id => document.getElementById(id);
+
+function send(cmd, arg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({cmd, arg})); }
+function toggleEngage() { send(snap.state === "ENGAGED" ? "disengage" : "engage"); }
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.code === "Space") { e.preventDefault(); send("stop"); }
+  if (e.key === "e" || e.key === "E") toggleEngage();
+});
+
+async function setupVideo() {
+  const cfg = await (await fetch("/config.json")).json();
+  const box = $("videos");
+  if (!cfg.cameras.length) { $("novideo").textContent = cfg.video_note || "No video."; $("novideo").hidden = false; return; }
+  cfg.cameras.forEach((name, i) => {
+    const d = document.createElement("div");
+    d.className = "cam" + (i === 0 ? " main" : "");
+    const src = `${location.protocol}//${location.hostname}:${cfg.video_port}/${name}/?controls=false&muted=true&autoplay=true&playsinline=true`;
+    d.innerHTML = `<iframe src="${src}" allow="autoplay"></iframe><label>${name}</label>`;
+    // swap with the main view by CSS only, so no stream reconnects
+    d.onclick = () => { const m = box.querySelector(".main"); if (m === d) return;
+      m.classList.remove("main"); d.classList.add("main"); box.prepend(d); };
+    box.appendChild(d);
+  });
+}
+
+function fmt(v, digits=0) { return v === undefined || v === null ? "–" : Number(v).toFixed(digits); }
+
+function render(s) {
+  snap = s;
+  $("state").textContent = s.state; $("state").style.background = COLORS[s.state] || "#333";
+  $("reason").textContent = s.reason + (s.down && s.down.length ? `  [down: ${s.down.join(", ")}]` : "");
+  $("hz").textContent = `${fmt(s.hz)} Hz`;
+  const L = s.link || {};
+  $("link").textContent = L.age === null || L.age === undefined ? "no client" :
+      L.age > 1 ? `client silent ${fmt(L.age, 1)} s` : `client ${L.peer} · ${fmt(L.age * 1000)} ms ago`;
+  $("link").className = "pill num " + (L.age === null || L.age > 0.25 ? "warn" : "");
+  $("jl").classList.toggle("on", !!L.left_ok); $("jr").classList.toggle("on", !!L.right_ok);
+  const eng = $("engage"); eng.classList.toggle("on", s.state === "ENGAGED");
+  eng.innerHTML = (s.state === "ENGAGED" ? "DISENGAGE" : "ENGAGE") + " <small>(E)</small>";
+  $("park").disabled = !s.park_saved; $("park").title = s.park_saved ? "" : "Save a park pose first";
+
+  if (!speedBuilt && s.max_speed_level !== undefined) {
+    for (let i = 0; i <= s.max_speed_level; i++) {
+      const b = document.createElement("button"); b.textContent = `Level ${i + 1}`;
+      b.onclick = () => send("speed", i); $("speed").appendChild(b);
+    }
+    speedBuilt = true;
+  }
+  [...$("speed").children].forEach((b, i) => b.classList.toggle("sel", i === s.speed_level));
+
+  const ORDER = ["left_arm_shoulder_pan", "left_arm_shoulder_lift", "left_arm_elbow_flex", "left_arm_wrist_flex",
+    "left_arm_wrist_roll", "left_arm_gripper", "right_arm_shoulder_pan", "right_arm_shoulder_lift",
+    "right_arm_elbow_flex", "right_arm_wrist_flex", "right_arm_wrist_roll", "right_arm_gripper",
+    "head_motor_1", "head_motor_2", "base_left_wheel", "base_right_wheel"];
+  const rank = n => { const i = ORDER.indexOf(n); return i < 0 ? 99 : i; };
+  const label = n => n.replace("left_arm_", "L ").replace("right_arm_", "R ").replace("shoulder_", "sh_")
+    .replace("head_motor_", "head ").replace("base_", "").replace("_wheel", " wheel");
+  const rows = Object.entries(s.motors || {}).sort((a, b) => rank(a[0]) - rank(b[0])).map(([name, m]) => {
+    const pos = (s.obs || {})[name + ".pos"];
+    const t = m.temp; const tc = t >= 65 ? "bad" : t >= 55 ? "warn" : "";
+    const stale = m.age > 2 ? "stale" : "";
+    return `<tr class="${stale}"><td>${label(name)}</td><td>${fmt(pos, 1)}</td>` +
+      `<td class="${tc}">${fmt(t)}</td><td>${fmt(m.volt, 1)}</td><td>${fmt(m.ma)}</td><td>${fmt(m.load)}</td>` +
+      `<td class="${m.flags && m.flags !== "-" ? "bad" : ""}">${m.flags === "-" ? "" : (m.flags || "")}</td></tr>`;
+  });
+  $("motors").innerHTML = rows.join("");
+  $("events").innerHTML = (s.events || []).slice().reverse().map(([t, m]) =>
+    `<div>${new Date(t * 1000).toLocaleTimeString()} ${m.replace(/</g, "&lt;")}</div>`).join("");
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onopen = () => $("wsdot").classList.add("on");
+  ws.onmessage = e => render(JSON.parse(e.data));
+  ws.onclose = () => { $("wsdot").classList.remove("on"); $("state").textContent = "OFFLINE";
+    $("state").style.background = "#4a1a1a"; $("reason").textContent = "lost the robot host, reconnecting…";
+    setTimeout(connect, 1000); };
+}
+function tick() {
+  const d = new Date();
+  $("clock").textContent = "UTC " + d.toISOString().slice(11, 23);
+  requestAnimationFrame(tick);
+}
+setupVideo(); connect(); tick();
+</script>
+</body>
+</html>
