@@ -34,7 +34,11 @@ Their measurements (raw units):
 
 Ours (known_issues.md, "Open: bus2 drops out"): right elbow bus2 ID 3, ~2 A at low load, bus2
 collapses to 4-6 V, the other servos clean. Same joint, same signature (high current at low load).
-**Not yet confirmed by a physical swap or a hand test.**
+**Outcome here (measured, 2026-12-09/12):** the hand test found our right elbow turned as freely as the left,
+so it was not gearbox friction like theirs. The servo never moved, then jumped to ~2 A and the bus fell to 4.4 V,
+which looks electrical (motor or driver; not opened). **Replacing the servo fixed it:** the new ID 3 runs clean
+on the same USB-C PD supply, and full Joy-Con teleop works. The same symptom can have a different cause, so do
+the hand test before assuming friction.
 
 **Their diagnosis order. Steps 1-2 need no spare and no software:**
 1. Torque off, turn the joint by hand, and compare it with the same joint on the other arm.
@@ -76,6 +80,8 @@ For us (hypothesis, not tested): our bus2 runs on an Anker SOLIX through USB-C P
 keeps the voltage. On a PD supply that folds back (ours?) the whole bus browns out. That would make
 both suspects real at once. Test: after the swap, run on the power bank's 12 V car socket or a
 12 V >= 10 A brick and rerun `bus_experiments.py`.
+**Status 2026-12-12:** with a healthy servo, the PD supply has held so far. The car-socket test hasn't been
+done. Use the car socket, or a stiff 12 V supply, if dropouts come back under heavy load (stalls, both arms at once).
 
 ### Replacing a servo (§4.2, §7.1, §13)
 
@@ -97,6 +103,13 @@ both suspects real at once. Test: after the swap, run on the power bank's 12 V c
   - Sanity check: left and right spans agree within a few percent (`wrist_roll` is a full turn by design).
   - **Back up `~/.cache/huggingface/lerobot/calibration/` before recalibrating.**
 - Data recorded before and after a servo swap belong to separate dataset groups.
+- **Learned here (2026-12-12): check a spare's protection registers against its twin before fitting it.**
+  Our spare came with lerobot's *gripper* values (Max_Torque 500, Protection_Current 250, Overload_Torque 25)
+  instead of the arm values (1000 / 310 / 80). Nothing resets them, and as an elbow it would have been
+  half-strength and kept tripping. Its leftover position limits also mean: **never torque a servo on before
+  calibrating it**, or it snaps to the nearest limit (ours would have jumped ~56 deg).
+- **Feetech replies can time out or come back truncated right after an EEPROM write**, even when the write
+  worked. Check every result code, and reread before trusting a value. A failed read returns 0 in scservo_sdk.
 
 ---
 

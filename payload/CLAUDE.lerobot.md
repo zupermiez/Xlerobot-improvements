@@ -102,6 +102,8 @@ their robot, so treat them as leads until checked here. The points that apply in
 - **Replacing a servo:** a new STS3215 is ID 1, so set its ID with it alone on the board. EEPROM writes
   need `Lock = 0`, then a power cycle to prove they stuck. Back up the calibration file, put every joint
   at mid-travel, then answer `c` (not plain ENTER) at the calibration prompt.
+  Check a spare's protection registers against its twin (ours came with gripper values 500/250/25 instead of
+  1000/310/80), and never torque it on before calibrating (its leftover position limits make it snap).
 - Temperatures read on a busy bus can be garbage. Trust readings from a quiet bus.
 - Every route that moves the arms needs a motion cap, recording included: keep
   `XLEROBOT_ARM_MAX_SPEED` above 0 (their uncapped reset-to-zero hit a bystander). Stopping drops
