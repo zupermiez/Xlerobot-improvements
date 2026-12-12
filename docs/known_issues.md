@@ -137,7 +137,7 @@ side, an inline USB-C PD meter (shows the negotiated profile + min V / peak A)
 beats a DC clamp meter (too slow for cut-out transients, but fine for
 holding current per board).
 
-### Open: bus2 drops out at teleop start (2026-11-27, unresolved)
+### Resolved: bus2 drops out at teleop start (2026-11-27 -> fixed 2026-12-12 by replacing right elbow ID 3)
 
 Reference robot: 2-wheel, Anker SOLIX power bank via USB-C PD, keyboard teleop
 with `XLEROBOT_POWER_LOG`. Investigation stopped here; this is the state.
@@ -309,7 +309,8 @@ and both wrist_rolls now span 0-4095. New ID 3: moved alone clean (peak 110 mA),
 with the whole right arm clean (143 mA), with no voltage dip (`debug_logs/20261212_201529_*`). Wheels 9/10
 answer again (they had simply been unplugged since 11-27, per the user) and spin both ways at
 300 steps/s with their wheels off the floor: ~50 deg in 2 s each way, 26-46 mA, >= 11.8 V, no read errors.
-**Bench tests pass. Not yet verified: a full teleop run with both arms plus base, which is the original failure.**
+**Bench tests pass, and full Joy-Con teleop works (user-confirmed 2026-12-12).** Not done: the 12 V car-socket
+supply test. Keep it in mind if dropouts return under heavy load.
 
 **Unexplained:** between 23:45 and 23:50 bus2 went fully silent with no torque and no motion. The servos
 came back cooler after a power cycle. Possibly the bank's output switching off at low load. Not tested.

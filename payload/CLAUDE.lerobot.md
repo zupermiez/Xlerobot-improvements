@@ -40,7 +40,9 @@ cd ~/codeprojects/LEROBOT/Xlerobot-improvements
 Then the manual steps it prints: pair Joy-Cons via `bluetoothctl`, power the
 motor boards, confirm ports. Details in `../Xlerobot-improvements/docs/`.
 
-Always `conda activate lerobot` before running anything.
+Always `conda activate lerobot` before running anything. Agents in a non-interactive shell (where
+`conda activate` fails): call the env's python directly, `$(conda info --base)/envs/lerobot/bin/python`
+(on the reference machine `~/miniforge3/envs/lerobot/bin/python`).
 
 ## Hardware layout (reference robot — 2-wheel base)
 
@@ -155,15 +157,16 @@ their robot, so treat them as leads until checked here. The points that apply in
   `configure()` enables torque on the right-arm motors only on bus2 (both
   variants); upstream 2-wheel XLeRobot also configured bus2 twice and never
   bus1 — fixed in this checkout's `xlerobot_2wheels.py`.
-- **Teleop crashes a few seconds in with bus2 (right arm + wheels) silent**: open,
+- **Teleop crashes a few seconds in with bus2 (right arm + wheels) silent**: RESOLVED 2026-12-12 (faulty right
+  elbow servo replaced). History below. If it comes back: originally open,
   cause not found (supply vs ground vs right elbow ID 3). Facts, unknowns and next
-  tests are in `docs/known_issues.md` ("Open: bus2 drops out"). Both robot
+  tests are in `docs/known_issues.md` ("bus2 drops out"). Both robot
   classes soft-start (`robots/xlerobot/slew_limit.py`): arm goals ramp, one arm at a
   time. Control it with `XLEROBOT_STARTUP_ORDER=left|right|together`,
   `XLEROBOT_STARTUP_SPEED` and `XLEROBOT_ARM_MAX_SPEED` (units/s, 0 = off).
   **Found 2026-11-28: right elbow servo (bus2 ID 3) is faulty** -- torque-on jams the bus, driving it
-  draws ~2 A and collapses the bus2 supply to ~5 V. **Replaced 2026-12-12**; bench tests clean, full teleop
-  not yet verified. Details in known_issues.md
+  draws ~2 A and collapses the bus2 supply to ~5 V. **Replaced 2026-12-12**; bench tests clean, full Joy-Con
+  teleop works (user-confirmed 2026-12-12). Details in known_issues.md
   (the Field Guide team had the same joint fail the same way: see the section above).
   `python examples/bus_experiments.py` runs automated trials (`-t "move=3 limit=200"`, presets
   control/single/all; beeps + speaks when a power cycle is needed).
@@ -176,6 +179,9 @@ their robot, so treat them as leads until checked here. The points that apply in
   traceback), meta.json (argv, XLEROBOT_* env, outcome), power.csv with `XLEROBOT_POWER_LOG=1`.
   `debug_logs/index.tsv` lists every run with its outcome; `XLEROBOT_NOTE="..."` labels a run.
   Read these before asking the user to paste output.
+- **Servo tools:** `examples/servo_scan.py <port>` (read-only: finds every ID at every baud, dumps all
+  registers decoded; use it to check a spare before fitting it). `examples/wheel_test.py <port>` spins wheels
+  9/10 slowly both ways (wheels OFF the floor).
 - `joyconrobotics` is an editable install from `../joycon-robotics/joycon-robotics`
   with XLeRobot's modified `*.py` overlaid — reinstalling it from PyPI loses that.
 
