@@ -291,6 +291,19 @@ Interpretation (not proven): a free joint by hand plus no motion at low current,
 fits an electrical fault inside ID 3 (motor or driver) better than the gearbox friction in the Field Guide
 case. "Feel" misled the Field Guide team twice, though. Either way: replace ID 3.
 
+**2026-12-12: ID 3 replaced** with a spare. The user set ID 3 in a web servo tool. Read back: ID 3, 1 Mbps,
+model 777, fw 3.10, position mode. It came with lerobot's *gripper* protection values (Max_Torque 500,
+Protection_Current 250, Overload_Torque 25), which nothing resets. I rewrote them to the elbow values
+(1000 / 310 / 80) with Lock 0 -> write -> Lock 1. Its replies are flaky right after EEPROM writes (timeouts,
+one truncated packet), so check results and reread. Still to do: calibration. Its EEPROM limits 548-2047 are
+left over and it sits at ~2680, so torque-on before calibration would jump it ~56 deg to 2047.
+- Wiggle test after the swap, every motor alone except the new ID 3: all 13 clean (`debug_logs/20261212_1958*`,
+  `20261212_1959*`).
+- The left wrist_roll lag (191 on 12-09, 119 today) is explained: its calibration range is only 2042-2243
+  (~18 deg; the right one is 1082-3236), so the servo's own position limits clamp it. It's a bad calibration,
+  not a hardware fault. Turn wrist_roll through its full range when recalibrating.
+- Wheels 9/10 still don't answer.
+
 **Unexplained:** between 23:45 and 23:50 bus2 went fully silent with no torque and no motion. The servos
 came back cooler after a power cycle. Possibly the bank's output switching off at low load. Not tested.
 
