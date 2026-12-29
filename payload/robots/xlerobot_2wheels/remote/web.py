@@ -1,7 +1,8 @@
 """Dashboard server: one port for the page (HTTP GET /) and the live channel (websocket /ws).
 
 The websocket pushes the supervisor snapshot 5×/s and accepts commands as JSON
-{"cmd": "engage" | "disengage" | "stop" | "home" | "park" | "save_park" | "reconnect" | "speed", "arg": ...}.
+{"cmd": "engage" | "disengage" | "stop" | "home" | "park" | "save_park" | "reconnect" | "speed" |
+"identify_cams" | "swap_wrists", "arg": ...}.
 Runs in its own thread with its own asyncio loop and never touches the serial ports.
 Video isn't served here: the page embeds MediaMTX's WebRTC players (port 8889).
 """
@@ -21,7 +22,8 @@ from websockets.http11 import Response
 logger = logging.getLogger(__name__)
 
 PAGE = Path(__file__).parent / "web" / "index.html"
-COMMANDS = {"engage", "disengage", "stop", "home", "park", "save_park", "reconnect", "speed"}
+COMMANDS = {"engage", "disengage", "stop", "home", "park", "save_park", "reconnect", "speed", "identify_cams",
+            "swap_wrists"}
 
 
 class DashboardServer:

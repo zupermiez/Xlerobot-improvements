@@ -75,6 +75,14 @@
         <button onclick="send('reconnect')">Reconnect buses</button>
       </div>
     </section>
+    <section id="camsec" hidden>
+      <h2>Wrist cameras</h2>
+      <div id="wrists" class="num" style="font-size:12px;margin-bottom:6px"></div>
+      <div class="btns">
+        <button onclick="send('identify_cams')" title="Twitch each gripper and see which camera moves">Identify wrist cams</button>
+        <button onclick="if(confirm('Swap the left and right wrist cameras?')) send('swap_wrists')">Swap wrists</button>
+      </div>
+    </section>
     <section>
       <h2>Base speed</h2>
       <div class="btns" id="speed"></div>
@@ -163,6 +171,14 @@ function render(s) {
       `<td class="${m.flags && m.flags !== "-" ? "bad" : ""}">${m.flags === "-" ? "" : (m.flags || "")}</td></tr>`;
   });
   $("motors").innerHTML = rows.join("");
+  const c = s.cameras;
+  $("camsec").hidden = !(c && c.devices && ("left_wrist" in c.devices || "right_wrist" in c.devices));
+  if (c && !$("camsec").hidden) {
+    const st = c.identifying ? "checking now (grippers twitch)" : c.wrists;
+    const dev = n => { const d = c.devices[n]; return d ? `USB ${d.port || "?"}` : "not found"; };
+    $("wrists").innerHTML = `${st}: left = ${dev("left_wrist")}, right = ${dev("right_wrist")}` +
+      (c.note ? `<br><span style="color:var(--dim)">${c.note.replace(/</g, "&lt;")}</span>` : "");
+  }
   $("events").innerHTML = (s.events || []).slice().reverse().map(([t, m]) =>
     `<div>${new Date(t * 1000).toLocaleTimeString()} ${m.replace(/</g, "&lt;")}</div>`).join("");
 }

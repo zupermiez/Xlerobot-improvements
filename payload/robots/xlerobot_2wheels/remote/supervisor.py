@@ -15,6 +15,13 @@ arms fall.
 
 Only this loop's thread touches the serial ports. Other threads talk to it through `command()`
 and read `snapshot()`.
+
+Wrist cameras: the two wrist cameras are the same model with nothing that tells them apart, so
+when they're in USB ports not checked before (cameras.py), Engage first nudges the left gripper,
+then the right one (NUDGE units each, towards closed so a held object isn't dropped, back after
+OUT_S) while a FrameProbe watches which camera's picture changes. Then it engages. If it can't
+tell, it says so, engages anyway and doesn't retry until the cameras move to other ports (the
+dashboard's "Identify wrist cams" retries, "Swap wrists" overrides).
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .cameras import PAIR, FrameProbe, decide
 from .protocol import Intent, IntentReceiver
 from .telemetry import TEMP_STOP_C, TEMP_WARN_C, Telemetry
 from .teleop_logic import ZERO_POSE, ArmMapper, BaseMapper, HeadMapper
@@ -36,6 +44,11 @@ logger = logging.getLogger(__name__)
 
 CONNECTING, READY, ENGAGED, RECOVERING, FAULT = "CONNECTING", "READY", "ENGAGED", "RECOVERING", "FAULT"
 DEFAULT_PARK_FILE = Path.home() / ".cache/huggingface/lerobot/xlerobot_remote/park_pose.json"
+
+# Wrist camera identification (gripper units: 0 = closed, ~90 = open)
+NUDGE = 15.0
+IDENT_WAIT_S = 10.0  # for the first frames (MediaMTX starts ffmpeg on demand)
+BASE_S, OUT_S, WIN_S, SETTLE_S = 0.8, 0.5, 1.2, 0.3  # baseline; gripper out; whole window per side; end
 
 
 @dataclass
@@ -52,7 +65,8 @@ class SupervisorConfig:
 
 
 class Supervisor:
-    def __init__(self, robot, receiver: IntentReceiver, cfg: SupervisorConfig | None = None):
+    def __init__(self, robot, receiver: IntentReceiver, cfg: SupervisorConfig | None = None, cameras=None,
+                 rtsp_port: int | None = None):
         self.robot = robot
         self.rx = receiver
         self.cfg = cfg or SupervisorConfig()
@@ -81,6 +95,12 @@ class Supervisor:
         self._warned_temp: set[str] = set()
         self._hands: dict[str, bool] = {}
         self.rx.state_fn = lambda: (self.state, self.reason, self.hz)
+        self.cams = cameras  # cameras.CameraSet or None
+        self.rtsp_port = rtsp_port  # MediaMTX's RTSP port when video runs (FrameProbe reads from it)
+        self.clock = time.monotonic
+        self.probe_factory = lambda urls: FrameProbe(urls, clock=self.clock)
+        self._ident: dict | None = None
+        self._ident_failed_ports: frozenset | None = None
 
     # ------------------------------------------------------------------ API for other threads
     def command(self, name: str, arg=None) -> None:
@@ -109,6 +129,7 @@ class Supervisor:
         self._next_try = time.monotonic() + delay
 
     def _disengage(self, reason: str) -> None:
+        self._abort_identify(reason)
         self.base.stop()
         if self.state == ENGAGED:
             self._set(READY, reason)
@@ -151,6 +172,17 @@ class Supervisor:
         elif name == "speed":
             self.speed_level = max(0, min(int(arg), self.cfg.max_speed_level))
             self._event(f"base speed level {self.speed_level + 1}")
+        elif name == "identify_cams":
+            if self.cams is None or not self.cams.has_pair:
+                self._event("no wrist camera pair configured (left_wrist/right_wrist=model:...)")
+            elif self.state != READY or self._ident:
+                self._event(f"can't check the wrist cameras while {self.state}")
+            else:
+                self._start_identify(then_engage=False)
+        elif name == "swap_wrists":
+            if self.cams is not None and self.cams.has_pair and not self._ident:
+                self.cams.swap_wrists()
+                self._event("wrist cameras swapped by the operator (remembered for these ports)")
         elif name == "reconnect":
             if self.state == FAULT:
                 self._tries, self._next_try = 0, 0.0
@@ -158,26 +190,118 @@ class Supervisor:
             elif self.state in (READY, ENGAGED):
                 self._enter_recovery("reconnect requested", all_buses=True)
 
-    def _try_engage(self) -> None:
+    def _engage_blocker(self) -> str | None:
         if self.state != READY:
-            self._event(f"can't engage while {self.state}")
-            return
+            return f"can't engage while {self.state}"
         if self.rx.age() > self.cfg.base_stale_s:
-            self._event("can't engage: no live input from the remote client")
-            return
+            return "can't engage: no live input from the remote client"
         intent = self.rx.latest()
         if not (intent.left.ok or intent.right.ok):
-            self._event("can't engage: no Joy-Con streaming on the client")
-            return
+            return "can't engage: no Joy-Con streaming on the client"
         for prefix in ("left_arm", "right_arm"):
             motor, temp = self.telemetry.hottest(prefix)
             if temp >= TEMP_STOP_C:
-                self._event(f"can't engage: {motor} at {temp:.0f} °C (limit {TEMP_STOP_C})")
-                return
+                return f"can't engage: {motor} at {temp:.0f} °C (limit {TEMP_STOP_C})"
+        return None
+
+    def _try_engage(self) -> None:
+        if self._ident:
+            return  # already checking the wrist cameras; engages when done
+        blocker = self._engage_blocker()
+        if blocker:
+            self._event(blocker)
+            return
+        if self.cams is not None and self.cams.needs_identify() and self._wrist_ports() != self._ident_failed_ports:
+            self._start_identify(then_engage=True)
+            return
+        self._engage_now()
+
+    def _engage_now(self) -> None:
+        intent = self.rx.latest()
         self.hold = {}
         self.base.stop()
         self._hands = {"left": intent.left.ok, "right": intent.right.ok}
         self._set(ENGAGED, "operator in control")
+
+    # ------------------------------------------------------------------ wrist camera identification
+    def _wrist_ports(self) -> frozenset:
+        devs = self.cams.status()["devices"] if self.cams is not None else {}
+        return frozenset(d["port"] for n, d in devs.items() if n in PAIR and d and "port" in d)
+
+    def _start_identify(self, then_engage: bool) -> None:
+        urls = self.cams.probe_urls(self.rtsp_port)
+        if not urls:
+            self._event("no wrist cameras found to check")
+            if then_engage:
+                self._engage_now()
+            return
+        grip = {s: self.obs.get(f"{s}_arm_gripper.pos") for s in ("left", "right")}
+        grip = {s: float(p) for s, p in grip.items() if p is not None}
+        # Towards closed: a held object stays held (the jaw just stalls). Only a fully closed gripper,
+        # which holds nothing, opens a little instead.
+        nudge = {s: p - min(NUDGE, p) if p > 5 else p + NUDGE for s, p in grip.items()}
+        probe = self.probe_factory(urls)
+        probe.start()
+        self._ident = {"probe": probe, "t0": self.clock(), "ready_at": None, "grip": grip, "nudge": nudge,
+                       "engage": then_engage, "ports": self._wrist_ports()}
+        self._set(READY, "checking which wrist camera is which: the grippers twitch")
+
+    def _identify_step(self) -> dict[str, float]:
+        ident, now = self._ident, self.clock()
+        probe = ident["probe"]
+        if ident["ready_at"] is None:
+            if probe.ready():
+                ident["ready_at"] = now
+            elif now - ident["t0"] > IDENT_WAIT_S or len(probe.errors) == len(probe.urls):
+                errs = "; ".join(probe.errors.values()) or f"none within {IDENT_WAIT_S:.0f} s"
+                self._end_identify(None, f"no frames from the wrist cameras ({errs})")
+            return {}
+        t = now - ident["ready_at"]
+        action = {}
+        for i, side in enumerate(("left", "right")):
+            if side in ident["nudge"]:
+                start = BASE_S + i * WIN_S
+                moving = start <= t < start + OUT_S
+                action[f"{side}_arm_gripper.pos"] = ident["nudge"][side] if moving else ident["grip"][side]
+        if t >= BASE_S + 2 * WIN_S + SETTLE_S:
+            r = ident["ready_at"]
+            peaks = {cam: {"base": probe.peak(cam, r, r + BASE_S),
+                           "left": probe.peak(cam, r + BASE_S, r + BASE_S + WIN_S),
+                           "right": probe.peak(cam, r + BASE_S + WIN_S, r + BASE_S + 2 * WIN_S)}
+                     for cam in probe.urls}
+            sides, detail = decide(peaks)
+            self._end_identify(sides, detail)
+        return action
+
+    def _end_identify(self, sides: dict[str, str] | None, detail: str) -> None:
+        ident, self._ident = self._ident, None
+        ident["probe"].stop()
+        if sides:
+            self.cams.apply_identification(sides)
+            self._ident_failed_ports = None
+            swapped = any(cam != side for cam, side in sides.items())
+            self._event(f"wrist cameras identified{', swapped them' if swapped else ', they were right'} ({detail})")
+        else:
+            self._ident_failed_ports = ident["ports"]
+            self._event(f"couldn't tell the wrist cameras apart: {detail}. Not retrying until they move to other "
+                        "ports; 'Identify wrist cams' retries, 'Swap wrists' fixes them by hand")
+        if ident["engage"]:
+            blocker = self._engage_blocker()
+            if blocker:
+                self._event(blocker)
+            else:
+                self._engage_now()
+        elif self.state == READY:
+            self._set(READY, "connected, press Engage")
+
+    def _abort_identify(self, reason: str) -> None:
+        if not self._ident:
+            return
+        ident, self._ident = self._ident, None
+        ident["probe"].stop()
+        # Put the grippers back where they were (a later STOP clears this hold again).
+        self.hold = {**self.hold, **{f"{s}_arm_gripper.pos": p for s, p in ident["grip"].items()}}
+        self._event(f"wrist camera check stopped: {reason}")
 
     def _check_requests(self, intent: Intent | None) -> None:
         if intent is None:
@@ -195,6 +319,7 @@ class Supervisor:
 
     # ------------------------------------------------------------------ bus faults
     def _enter_recovery(self, why: str, all_buses: bool = False) -> None:
+        self._abort_identify(why)
         self.base.stop()
         try:
             self.robot.stop_base()
@@ -338,6 +463,8 @@ class Supervisor:
             action = self._engaged_action(dt)
         else:
             action = {**self.hold, **self.head.action()} if self.hold else {}
+            if self._ident and self.state == READY:
+                action.update(self._identify_step())
             action.update({"x.vel": 0.0, "theta.vel": 0.0})  # keeps re-writing zero to the latched wheels
         self._clamp_base(action)
         try:
@@ -356,6 +483,7 @@ class Supervisor:
                      "left_ok": bool(intent and intent.left.ok), "right_ok": bool(intent and intent.right.ok)},
             "obs": {k: round(v, 1) for k, v in self.obs.items() if isinstance(v, (int, float))},
             "park_saved": Path(self.cfg.park_file).is_file(),
+            "cameras": {**self.cams.status(), "identifying": self._ident is not None} if self.cams else None,
             "events": [[round(t, 1), m] for t, m in list(self.events)[-20:]],
             **self.telemetry.snapshot(),
         }

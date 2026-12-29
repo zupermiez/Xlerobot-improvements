@@ -122,6 +122,9 @@ recovers the bus, and the operator must Engage again.
   robot, real cameras or over the internet. The code is on branch `remote-teleop` of Xlerobot-improvements
   (pushed, not merged to main): check out that branch on both laptops until it's merged. Where to resume:
   "Status and next steps" in `docs/remote_teleop.md`.
+- Cameras: `--camera head=serial:<usb serial>` / `left_wrist=model:<vid:pid>` work in any USB port. The two
+  identical wrist cameras are told apart by a gripper twitch at Engage, remembered per port (`remote/cameras.py`,
+  "Wrist cameras" in the doc).
 - `examples/7_*` still has its own copy of the teleop classes. `remote/teleop_logic.py` repeats the
   same arm math (a test checks it). Head and base speeds there are per-second instead of per-loop.
 
@@ -226,8 +229,9 @@ their robot, so treat them as leads until checked here. The points that apply in
 - **Servo tools:** `examples/servo_scan.py <port>` (read-only: finds every ID at every baud, dumps all
   registers decoded; use it to check a spare before fitting it). `examples/wheel_test.py <port>` spins wheels
   9/10 slowly both ways (wheels OFF the floor).
-- **No pytest in the `lerobot` env** on the robot laptop (2026-12-12): `tests/remote/` was run through a small
-  shim runner. Install pytest into the env or reuse the shim.
+- **No pytest in the `lerobot` env** on the robot laptop. Without touching the env:
+  `pip install --target <scratch>/pylib pytest`, delete `<scratch>/pylib/packaging*` (newer than lerobot allows), then
+  `PYTHONPATH=<scratch>/pylib python -m pytest -p no:cacheprovider tests/remote`.
 - **Pushing from an agent shell:** plain `git push` has no credentials there. If `gh` is logged in, use
   `git -c credential.helper='!gh auth git-credential' push`.
 - `joyconrobotics` is an editable install from `../joycon-robotics/joycon-robotics`

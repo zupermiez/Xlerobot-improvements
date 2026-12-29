@@ -1,6 +1,7 @@
 """Robot-side entry point: supervisor + UDP control link + dashboard + video.
 
-    python examples/remote_host.py --camera head=/dev/v4l/by-path/...-video-index0
+    python examples/remote_host.py --camera head=serial:CP0F46300026 \
+        --camera left_wrist=model:05a3:9230 --camera right_wrist=model:05a3:9230
     python examples/remote_host.py --fake --camera test=test     # no robot: try it out
 
 Robot env vars as for the local teleop scripts: XLEROBOT_ID, XLEROBOT_SKIP_MISSING_MOTORS,
@@ -17,9 +18,10 @@ import signal
 import socket
 import threading
 
+from .cameras import CameraSet
 from .protocol import CONTROL_PORT, IntentReceiver
 from .supervisor import Supervisor, SupervisorConfig
-from .video import VideoServer
+from .video import RTSP_PORT, VideoServer
 from .web import DashboardServer
 
 logger = logging.getLogger(__name__)
@@ -54,7 +56,7 @@ def parse_cameras(specs: list[str]) -> dict[str, str]:
     for spec in specs:
         name, _, src = spec.partition("=")
         if not name or not src:
-            raise SystemExit(f"--camera wants name=/dev/..., got {spec!r}")
+            raise SystemExit(f"--camera wants name=serial:...|model:vid:pid|/dev/...|test, got {spec!r}")
         cams[name] = src
     return cams
 
@@ -64,8 +66,10 @@ def main(argv=None) -> None:
     p.add_argument("--fake", action="store_true", help="simulated robot (no serial ports)")
     p.add_argument("--port", type=int, default=CONTROL_PORT, help="UDP control port")
     p.add_argument("--web-port", type=int, default=8080)
-    p.add_argument("--camera", action="append", default=[], metavar="NAME=DEV",
-                   help="repeatable, first is the main view; DEV 'test' = test pattern with clock")
+    p.add_argument("--camera", action="append", default=[], metavar="NAME=SOURCE",
+                   help="repeatable, first is the main view. SOURCE: serial:<usb serial> | model:<vid:pid> "
+                        "(any USB port; left_wrist+right_wrist of one model are told apart by a gripper nudge) "
+                        "| /dev/... | test (test pattern with clock)")
     p.add_argument("--encoder", choices=["x264", "vaapi"], default="x264")
     p.add_argument("--video-kbps", type=int, default=1200)
     p.add_argument("--video-size", default="640x480")
@@ -96,13 +100,18 @@ def main(argv=None) -> None:
 
     robot = make_robot(args.fake)
     rx = IntentReceiver(port=args.port)
+    cams = parse_cameras(args.camera)
+    camset = CameraSet(cams) if any(v.startswith(("serial:", "model:")) for v in cams.values()) else None
+    if camset is not None:
+        camset.refresh()
+        camset.start()
+    video = VideoServer(camset.sources() if camset else cams, session.dir, encoder=args.encoder,
+                        size=args.video_size, fps=args.video_fps, kbps=args.video_kbps, input_format=args.input_format)
+    video.start()
     sup = Supervisor(robot, rx, SupervisorConfig(
         loop_hz=args.loop_hz, max_lin=args.max_lin, max_ang=args.max_ang,
-        max_speed_level=max(0, min(args.max_speed_level, 3) - 1)))
-    cams = parse_cameras(args.camera)
-    video = VideoServer(cams, session.dir, encoder=args.encoder, size=args.video_size, fps=args.video_fps,
-                        kbps=args.video_kbps, input_format=args.input_format)
-    video.start()
+        max_speed_level=max(0, min(args.max_speed_level, 3) - 1)),
+        cameras=camset, rtsp_port=RTSP_PORT if video.available else None)
     if not cams:
         note = "No cameras configured: start the host with --camera head=/dev/v4l/by-path/... (or --camera test=test)."
     elif not video.available:
@@ -129,6 +138,8 @@ def main(argv=None) -> None:
         sup.stop()
         worker.join(5)
         video.stop()
+        if camset is not None:
+            camset.stop()
         rx.close()
 
 

@@ -45,7 +45,14 @@ below is documented for later. Cameras: head + 2 wrist USB UVC.
 chained 4-port Huasheng chips) carries both motor boards and both wrist cameras (two identical Sonix "USB2.0_CAM1",
 same serial string). The head camera is an Orbbec Gemini 335 in the laptop's USB 3 port at 5 Gbit/s; its color node
 (USB interface 4) streams MJPEG 640x480 at 30 fps, the depth (Z16) and IR nodes are skipped. All three cameras list
-MJPEG 640x480 at 30 fps. Which wrist camera is left and which is right is not checked yet.
+MJPEG 640x480 at 30 fps. Which wrist camera is left and which is right is not checked yet: the gripper-nudge
+check (below) does it at the first Engage.
+
+**Camera discovery, 2026-12-29 (code changed, tested offline + discovery on the real cameras):** cameras are found by
+USB serial (Orbbec) or model (wrist pair) in any port, and left/right wrist is decided by nudging each gripper at Engage
+(see "Wrist cameras" below). Checked here on the real cameras: discovery picks the Orbbec color node and both wrist
+cameras, frames arrive within 0.5–0.8 s, and still-scene motion noise peaks at ~0.6 (the decision threshold is 1.0
+above baseline). **Not yet run with the grippers moving**, so the threshold is unproven on real images.
 
 **Choices made in the code** (revisit with the user if they get in the way): the host keeps torque on at exit, so
 a service restart doesn't drop the arms. `XLEROBOT_SKIP_MISSING_MOTORS` defaults to 1 in the host (skips head
@@ -62,8 +69,8 @@ Robot laptop (at home):
 ./scripts/install_remote_host.sh
 ```
 Asks before each step: Tailscale login as `xlerobot` (the name the client looks for), MediaMTX into
-`~/.local/bin`, writes `~/.config/xlerobot-remote/host.env` from the cameras it finds
-(`/dev/v4l/by-path/...`: named by USB port, so keep each camera in its port; by-id breaks with two identical cameras), lid-close/suspend off, and a systemd user service
+`~/.local/bin`, writes `~/.config/xlerobot-remote/host.env` from the cameras it finds (`serial:` / `model:`
+sources that work in any USB port, see "Wrist cameras"), lid-close/suspend off, and a systemd user service
 `xlerobot-remote-host` that starts at boot and restarts on exit. Run a single step with
 `ONLY=tailscale|mediamtx|cameras|power|service`. In the Tailscale admin console, disable key
 expiry for the robot laptop, or it drops off the network every few months.
@@ -98,6 +105,21 @@ xlerobot-remote            # or: xlerobot-remote <robot-tailscale-name-or-ip>
 | hold right HOME 1 s | engage / disengage |
 | right PLUS | home pose (arms to zero), then engage again |
 
+### Wrist cameras: which is left?
+
+Cameras are found by what they are, not by port (`remote/cameras.py`): `head=serial:CP0F46300026` is the Orbbec
+wherever it's plugged in. The two wrist cameras are the same model and report the same serial string, so
+`left_wrist=model:05a3:9230 right_wrist=model:05a3:9230` finds both but can't know which is which. So:
+- The answer is remembered per USB port (`~/.cache/huggingface/lerobot/xlerobot_remote/wrist_cameras.json`). Same
+  ports as last time: nothing happens.
+- New ports: at **Engage** the host twitches the left gripper, then the right (15 units towards closed and back; a
+  fully closed gripper opens 15 instead), about 3 s plus stream start-up, and watches which camera's picture changes.
+  Then it engages. Towards closed means a held object stays held.
+- Can't tell (e.g. a gripper holding something, cameras dark): it says so in the events, engages anyway and won't
+  twitch again until the cameras move ports. Dashboard: **Identify wrist cams** retries, **Swap wrists** fixes by hand.
+- A replugged camera (new `/dev/videoN`) is picked up within 3 s. MediaMTX reads `~/.cache/.../xlerobot_remote/cams/<name>`
+  symlinks that the host keeps pointed at the right device.
+
 Dashboard: cameras (click a small one to make it the big one; no stream restarts), state and
 reason, client link age, Joy-Con L/R, motor table (position, °C, V, mA, load %, error flags), events,
 base speed level (capped by `--max-speed-level`), Home / Park / Save as park / Reconnect buses.
@@ -118,6 +140,8 @@ robot) or drive them there, then **Save as park**. Park before cutting power so 
 | head or wheel motor missing | skipped (`XLEROBOT_SKIP_MISSING_MOTORS` defaults to 1 here); arm motors are never skipped |
 | arm motor ≥ 55 °C / ≥ 65 °C | warning / disengage, won't engage until cooler |
 | no calibration file | FAULT on the dashboard (needs a person) |
+| wrist cameras in new ports | first Engage twitches each gripper to tell left from right, then engages |
+| camera unplugged / replugged | its view goes blank / comes back within ~3 s on the new device |
 | host exits or crashes | wheels stopped, arms keep holding (torque stays on); systemd restarts it in 3 s. Reconnecting briefly releases torque while it reconfigures, so the arms sag a little. `XLEROBOT_REMOTE_TORQUE_OFF_ON_EXIT=1` = drop torque on exit like the local scripts |
 
 Arm moves are always slew-limited (`XLEROBOT_ARM_MAX_SPEED`, default 60 here, forced > 0). The base
@@ -161,7 +185,8 @@ With someone at the robot, wheels off the floor, nothing else holding the ports
 4. From another network (phone hotspot): RTT, path direct, video latency with the test camera.
 
 ## Files
-- `payload/robots/xlerobot_2wheels/remote/`: `supervisor.py` (state machine, watchdogs, recovery),
+- `payload/robots/xlerobot_2wheels/remote/`: `supervisor.py` (state machine, watchdogs, recovery, wrist camera
+  check), `cameras.py` (discovery by serial/model, device symlinks, frame probe, left/right decision),
   `protocol.py` (UDP intent/ack), `teleop_logic.py` (same IK math as the 7_ script), `telemetry.py`,
   `web.py` + `web/index.html`, `video.py`, `host.py`, `client.py`, `joycon_source.py`, `fake_robot.py`
 - `payload/robots/xlerobot_2wheels/xlerobot_2wheels.py`: `connect(interactive=False)`, `reconnect_bus()`,
