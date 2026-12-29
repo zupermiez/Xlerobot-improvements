@@ -19,6 +19,33 @@ REMOTE LAPTOP                                    HOME: ROBOT LAPTOP (systemd ser
                     all of it inside Tailscale (encrypted, no port forwarding)
 ```
 
+## Status and next steps
+
+**Known (2026-12-12):** Phase 1 code is done. 16 offline tests pass (`payload/tests/remote/`: fake robot, fake
+Joy-Cons, lossy UDP proxy, mocked serial). Code is on branch `remote-teleop`, pushed, **not merged** to main.
+
+**Not verified:** anything on the real robot, real cameras, MediaMTX, the systemd service in use, Joy-Con
+re-attach on real hardware, and any run over the internet.
+
+**Goal (user, 2026-12-12):** robot and robot laptop stay home. From anywhere, one command (`xlerobot-remote`) on
+the remote laptop with the Joy-Cons gives the dashboard (cameras, temperatures) and teleop, e.g. to water plants.
+No remote dataset recording. Priorities: one-command reliability (recover, don't crash), lowest latency, a
+dashboard that isn't overkill. Someone is usually home, so software safety comes now and the hardware safety
+below is documented for later. Cameras: head + 2 wrist USB UVC.
+
+**Resume here:**
+1. User: Tailscale login on both laptops, plug in the 3 USB cameras, then on the robot laptop
+   `ONLY=mediamtx ./scripts/install_remote_host.sh` (the MediaMTX binary download is blocked for agents).
+2. [First on-robot test](#first-on-robot-test), with someone at the robot and the wheels off the floor.
+   Agents ask before starting the host on the real robot: it opens the serial ports.
+3. Phase 2: the systemd service in daily use, all 3 cameras, Joy-Con re-attach on real hardware, a long run
+   over the internet (soak test). Then merge `remote-teleop` into main.
+
+**Choices made in the code** (revisit with the user if they get in the way): the host keeps torque on at exit, so
+a service restart doesn't drop the arms. `XLEROBOT_SKIP_MISSING_MOTORS` defaults to 1 in the host (skips head
+and wheels only). Arm speed cap is 60. Base caps are 0.3 m/s and 90 °/s. The `7_` teleop script was left as it
+is (verified on the robot) instead of importing `teleop_logic.py`.
+
 ## Setup
 
 Both laptops first need the normal install (`scripts/install.sh`: conda env, lerobot, payload,

@@ -84,6 +84,25 @@ XLEROBOT_POWER_LOG=1 python examples/4_...py             # same telemetry from i
 Pick the `xlerobot_2wheels` scripts for a robot with 2 base wheels — the
 3-omniwheel `xlerobot` class expects a third wheel motor and fails on connect.
 
+## Which laptop is this?
+
+Two Ubuntu laptops run this same install (`scripts/install.sh`). Find out which one you are on before
+running anything:
+
+- **Robot laptop**: sits on the robot at home, wired by USB to both motor boards and the cameras.
+  It runs the `xlerobot-remote-host` service (`systemctl --user status xlerobot-remote-host`) and MediaMTX.
+  It holds the calibration files and the robot-side `debug_logs/`. All hardware work happens here.
+  Check: `ls /dev/serial/by-id/` lists two `1a86` boards.
+- **Remote laptop**: travels with the operator and the Joy-Cons, and runs only `xlerobot-remote`
+  (`examples/remote_client.py`, set up by `scripts/install_remote_client.sh`). It has no motor boards and needs no
+  calibration. Don't run teleop scripts, motor tools or `remote_host.py` here, except with `--fake` for offline tests.
+  Its `debug_logs/` covers only the client. The robot's faults and events are on the dashboard
+  (`http://xlerobot:8080`) and in the robot laptop's `debug_logs/`. Joy-Con problems here are the same as
+  anywhere: run `joycon_doctor.py` and see the Gotchas below. The Intel 8265 2.4 GHz antenna note applies if
+  this laptop has that card.
+
+The hardware history below (bus2 dropout, servo swap, calibration) is about the robot and the robot laptop.
+
 ## Remote teleop (from anywhere, 2-wheel only)
 
 `../Xlerobot-improvements/docs/remote_teleop.md` has the full guide. In short: the robot laptop runs
@@ -100,7 +119,9 @@ recovers the bus, and the operator must Engage again.
 - Try it without hardware: `python examples/remote_host.py --fake --camera test=test` +
   `python examples/remote_client.py localhost --fake-joycons`. Offline tests: `tests/remote/`.
 - Status 2026-12-12: tested offline only (fake robot, lossy-link proxy, mocked serial). Not yet run on the
-  robot, real cameras or over the internet.
+  robot, real cameras or over the internet. The code is on branch `remote-teleop` of Xlerobot-improvements
+  (pushed, not merged to main): check out that branch on both laptops until it's merged. Where to resume:
+  "Status and next steps" in `docs/remote_teleop.md`.
 - `examples/7_*` still has its own copy of the teleop classes. `remote/teleop_logic.py` repeats the
   same arm math (a test checks it). Head and base speeds there are per-second instead of per-loop.
 
@@ -116,6 +137,9 @@ their robot, so treat them as leads until checked here. The points that apply in
   the user first, and check nothing else holds it (`fuser /dev/ttyACM*`). Their assistant opened a
   bus mid-recording and both arms fell.
 - Separate "code changed", "tested offline" and "verified on the robot" in every status note.
+- In docs and write-ups, record only what was measured. Keep "Known (measured)" apart from "Not known" and
+  label hypotheses as such. When new data contradicts an earlier claim, correct it explicitly. (On 2026-11-27 a
+  guessed cause, "power bank over-current", went into known_issues.md as fact; later data disproved it.)
 - **High current at low load is friction, not power.** Their right `elbow_flex` gearbox failed the
   same way as our bus2 ID 3. Check by hand first: torque off, turn the joint, compare it with the other
   arm's twin, compare temperatures at rest. **Never raise `Overload_Torque`/`Torque_Limit` to hide a droop.**
@@ -202,6 +226,10 @@ their robot, so treat them as leads until checked here. The points that apply in
 - **Servo tools:** `examples/servo_scan.py <port>` (read-only: finds every ID at every baud, dumps all
   registers decoded; use it to check a spare before fitting it). `examples/wheel_test.py <port>` spins wheels
   9/10 slowly both ways (wheels OFF the floor).
+- **No pytest in the `lerobot` env** on the robot laptop (2026-12-12): `tests/remote/` was run through a small
+  shim runner. Install pytest into the env or reuse the shim.
+- **Pushing from an agent shell:** plain `git push` has no credentials there. If `gh` is logged in, use
+  `git -c credential.helper='!gh auth git-credential' push`.
 - `joyconrobotics` is an editable install from `../joycon-robotics/joycon-robotics`
   with XLeRobot's modified `*.py` overlaid — reinstalling it from PyPI loses that.
 

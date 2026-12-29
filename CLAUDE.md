@@ -27,6 +27,19 @@ gotcha already found, without re-deriving them.
   bus instead of raising. That fix is already baked into the file
   shipped here — don't re-derive it, it's `git`-tracked in this repo.
 
+## Two laptops: robot laptop and remote laptop
+
+The current setup (2026-12) is a 2-wheel XLeRobot with two Ubuntu laptops, both installed with
+`scripts/install.sh`:
+- **Robot laptop**: on the robot at home, USB to the motor boards and cameras, runs the remote host
+  (`scripts/install_remote_host.sh`). All hardware work happens here.
+- **Remote laptop**: goes with the operator and the Joy-Cons, runs only `xlerobot-remote`
+  (`scripts/install_remote_client.sh`). No motor boards.
+
+Remote teleop lives on branch `remote-teleop` until it's merged: check that branch out on both.
+Status and next steps: `docs/remote_teleop.md`. Hardware history (bus2 dropout, servo swap):
+`docs/known_issues.md`. Rules for agents in the lerobot checkout: `payload/CLAUDE.lerobot.md`.
+
 ## What to do when opened fresh in this repo on the new laptop
 
 1. Check whether `./scripts/install.sh` has been run yet (look for a
@@ -73,6 +86,8 @@ docs/joycon_teleop_setup.md    — full Joy-Con recipe + manual steps
 docs/keyboard_teleop_setup.md  — keyboard teleop recipe
 docs/known_issues.md           — bugs found + fixes applied
 docs/environment.md            — reference environment + Jetson-vs-laptop decision
+docs/remote_teleop.md          — remote teleop over Tailscale: setup, use, status and next steps
+scripts/install_remote_host.sh / install_remote_client.sh — robot laptop / remote laptop setup
 docs/field_guide_lessons.md    — lessons from another team's 2-month XLeRobot field guide
                                  (servo failure, power, bus safety, recording, training)
 ```
