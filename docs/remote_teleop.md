@@ -41,6 +41,12 @@ below is documented for later. Cameras: head + 2 wrist USB UVC.
 3. Phase 2: the systemd service in daily use, all 3 cameras, Joy-Con re-attach on real hardware, a long run
    over the internet (soak test). Then merge `remote-teleop` into main.
 
+**Robot laptop hardware (seen 2026-12-29, enumeration only, nothing streamed yet):** a USB 2.0 7-port hub (two
+chained 4-port Huasheng chips) carries both motor boards and both wrist cameras (two identical Sonix "USB2.0_CAM1",
+same serial string). The head camera is an Orbbec Gemini 335 in the laptop's USB 3 port at 5 Gbit/s; its color node
+(USB interface 4) streams MJPEG 640x480 at 30 fps, the depth (Z16) and IR nodes are skipped. All three cameras list
+MJPEG 640x480 at 30 fps. Which wrist camera is left and which is right is not checked yet.
+
 **Choices made in the code** (revisit with the user if they get in the way): the host keeps torque on at exit, so
 a service restart doesn't drop the arms. `XLEROBOT_SKIP_MISSING_MOTORS` defaults to 1 in the host (skips head
 and wheels only). Arm speed cap is 60. Base caps are 0.3 m/s and 90 °/s. The `7_` teleop script was left as it
@@ -57,7 +63,7 @@ Robot laptop (at home):
 ```
 Asks before each step: Tailscale login as `xlerobot` (the name the client looks for), MediaMTX into
 `~/.local/bin`, writes `~/.config/xlerobot-remote/host.env` from the cameras it finds
-(`/dev/v4l/by-id/...`, stable across reboots), lid-close/suspend off, and a systemd user service
+(`/dev/v4l/by-path/...`: named by USB port, so keep each camera in its port; by-id breaks with two identical cameras), lid-close/suspend off, and a systemd user service
 `xlerobot-remote-host` that starts at boot and restarts on exit. Run a single step with
 `ONLY=tailscale|mediamtx|cameras|power|service`. In the Tailscale admin console, disable key
 expiry for the robot laptop, or it drops off the network every few months.
@@ -125,6 +131,7 @@ is capped at 0.3 m/s and 90 °/s (`--max-lin`, `--max-ang`).
 | Video latency | ≈ 120–250 ms glass-to-glass expected | MJPEG camera input, x264 zerolatency, no B-frames, WebRTC. Measure: `--camera test=test` stamps the robot's UTC clock (ms) on the frames; the dashboard header shows yours |
 | Home upload | ≈ 1.2 Mbit/s per watched camera | cameras encode only while watched; `--video-kbps` |
 | USB bandwidth | 3 raw-YUYV cameras overflow one USB2 controller | MJPEG input (default), spread cameras over ports |
+| USB 3 cameras | a USB 3 camera on a USB 2 hub falls back to 480 Mbit/s and shares the hub's one link | plug depth cameras (Orbbec Gemini 335) straight into the laptop's USB 3 port |
 | Depth / force | 2D video, no force feedback | wrist cameras; load % in the motor table shows grip effort |
 | CPU (i7-8550U) | x264 ≈ 25 % of a core per 640×480 stream; VAAPI ≈ 9 % but this Intel driver only does constant-QP (bitrate floats) | `--encoder vaapi` if the CPU is tight |
 | Things software can't fix | laptop hang, brownout, flat battery, seized gearbox | telemetry shows them early; hardware below |

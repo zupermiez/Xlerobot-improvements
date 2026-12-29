@@ -64,23 +64,55 @@ if want mediamtx; then
 fi
 
 if want cameras; then
-  echo "==> Cameras (stable names: /dev/videoN numbers change between boots, by-id names don't)"
+  # /dev/videoN numbers change between boots. by-id names are stable but collide when two cameras of the
+  # same model report the same serial (our two wrist cameras both say "USB2.0_CAM1"): only one link survives.
+  # by-path names the USB port instead, so each camera must stay in the port it was in when this ran.
+  echo "==> Cameras (by USB port: keep each camera in the port it is in now)"
   mkdir -p "$CONF_DIR"
-  found=()
-  for d in /dev/v4l/by-id/*-video-index0; do [ -e "$d" ] && found+=("$d"); done
+  found=(); labels=(); serials=()
+  for d in /dev/v4l/by-path/*-video-index0; do
+    [ -e "$d" ] || continue
+    dev="$(readlink -f "$d")"
+    usbdev="$(readlink -f "/sys/class/video4linux/$(basename "$dev")/device/..")"
+    [ "$(cat "$usbdev/removable" 2>/dev/null)" = fixed ] && continue  # the laptop's built-in webcam
+    # Multi-sensor cameras (e.g. Orbbec Gemini depth + IR + color) have several nodes: keep the ones that
+    # stream MJPEG (what remote_host.py asks for by default). Depth (Z16) and IR nodes don't.
+    if command -v v4l2-ctl >/dev/null && ! v4l2-ctl -d "$dev" --list-formats 2>/dev/null | grep -q "'MJPG'"; then
+      continue
+    fi
+    props="$(udevadm info -q property -n "$dev" 2>/dev/null)"
+    found+=("$d")
+    labels+=("$(sed -n 's/^ID_V4L_PRODUCT=//p' <<<"$props" | cut -d: -f1)")
+    serials+=("$(sed -n 's/^ID_SERIAL=//p' <<<"$props")")
+  done
   if [ ${#found[@]} -eq 0 ]; then
     echo "    no USB cameras found. Plug them in and re-run with ONLY=cameras."
   else
-    for d in "${found[@]}"; do echo "    $d"; done
+    for i in "${!found[@]}"; do echo "    ${labels[$i]}: ${found[$i]}"; done
   fi
+  # A camera whose model appears only once goes first (= head, the big view): on our robot the wrist
+  # cameras are a matching pair and the head camera is a different model.
+  order=()
+  for pass in unique pair; do
+    for i in "${!found[@]}"; do
+      n=0; for s in "${serials[@]}"; do [ "$s" = "${serials[$i]}" ] && n=$((n + 1)); done
+      { [ "$pass" = unique ] && [ "$n" -eq 1 ]; } || { [ "$pass" = pair ] && [ "$n" -gt 1 ]; } && order+=("$i")
+    done
+  done
   if [ ! -f "$ENV_FILE" ]; then
     {
       echo "# Arguments for examples/remote_host.py (read by the systemd service)."
       echo "# One --camera name=device per camera, the first is the big view. Names: head, left_wrist, right_wrist."
       args=""
       names=(head left_wrist right_wrist)
-      for i in "${!found[@]}"; do [ "$i" -lt 3 ] && args+="--camera ${names[$i]}=${found[$i]} "; done
-      echo "# Check which physical camera each device is (open the dashboard) and swap names if needed."
+      for k in "${!order[@]}"; do
+        i="${order[$k]}"
+        [ "$k" -lt 3 ] || continue
+        args+="--camera ${names[$k]}=${found[$i]} "
+        echo "#   ${names[$k]} = ${labels[$i]}"
+      done
+      echo "# Devices are named by USB port: moving a camera to another port breaks its entry."
+      echo "# Left/right wrist is a guess: check which is which on the dashboard and swap the names if needed."
       echo "XLEROBOT_REMOTE_ARGS=\"${args% }\""
       echo "# Robot options as for the local scripts, e.g.:"
       echo "# XLEROBOT_ID=my_xlerobot_2wheels_lab"

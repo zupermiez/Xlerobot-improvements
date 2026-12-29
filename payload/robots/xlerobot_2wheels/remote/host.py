@@ -1,6 +1,6 @@
 """Robot-side entry point: supervisor + UDP control link + dashboard + video.
 
-    python examples/remote_host.py --camera head=/dev/v4l/by-id/...-video-index0
+    python examples/remote_host.py --camera head=/dev/v4l/by-path/...-video-index0
     python examples/remote_host.py --fake --camera test=test     # no robot: try it out
 
 Robot env vars as for the local teleop scripts: XLEROBOT_ID, XLEROBOT_SKIP_MISSING_MOTORS,
@@ -104,7 +104,7 @@ def main(argv=None) -> None:
                         kbps=args.video_kbps, input_format=args.input_format)
     video.start()
     if not cams:
-        note = "No cameras configured: start the host with --camera head=/dev/v4l/by-id/... (or --camera test=test)."
+        note = "No cameras configured: start the host with --camera head=/dev/v4l/by-path/... (or --camera test=test)."
     elif not video.available:
         note = "Video off: mediamtx isn't installed on the robot laptop (scripts/install_remote_host.sh, step mediamtx)."
     else:
