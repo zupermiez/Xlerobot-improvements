@@ -4,10 +4,8 @@ The robot and its laptop stay at home. On any other Ubuntu laptop with the Joy-C
 `xlerobot-remote`: it checks the link, opens the dashboard (cameras, motor temperatures, voltages,
 buttons) and streams the Joy-Cons to the robot. Same controls as local Joy-Con teleop.
 
-**Status (2026-12-12):** code written and tested offline (fake robot, fake Joy-Cons, a lossy/delayed
-link, mocked serial layer for bus recovery). **Not yet run on the real robot, on real cameras or
-over the internet.** Run the [first on-robot test](#first-on-robot-test) with someone at the robot
-before relying on it.
+**Status (2026-12-30):** works on the real robot over the home WiFi, with real cameras. **Not yet run
+over Tailscale or the internet.** Details below.
 
 ```
 REMOTE LAPTOP                                    HOME: ROBOT LAPTOP (systemd service)
@@ -21,11 +19,26 @@ REMOTE LAPTOP                                    HOME: ROBOT LAPTOP (systemd ser
 
 ## Status and next steps
 
-**Known (2026-12-12):** Phase 1 code is done. 16 offline tests pass (`payload/tests/remote/`: fake robot, fake
-Joy-Cons, lossy UDP proxy, mocked serial). Code is on branch `remote-teleop`, pushed, **not merged** to main.
+**Verified on the robot (2026-12-30, home WiFi, `xlerobot-remote 192.168.1.105`):**
+- Driving with the Joy-Cons, dashboard and cameras (user: "works nice"). First run: delay 6 ms median, 22 ms p95; loop
+  49-50 Hz. The host reached 192.168.1.105 by IP; it isn't on Tailscale.
+- Median temperature filter: single garbage readings (up to 150 °C) no longer disengage. The left gripper had 28-40
+  glitches per session, other motors 0-2. Cause not known.
+- Watchdog: a WiFi stall (delay up to 6 s, 19:02) disengaged the robot as designed.
+- Joy-Con tilt bug found and fixed: garbage sensor calibration bent the wrists at every Engage. Old code got 34 of 72
+  reads wrong, new code 0 of 72, on the real Joy-Cons.
 
-**Not verified:** anything on the real robot, real cameras, MediaMTX, the systemd service in use, Joy-Con
-re-attach on real hardware, and any run over the internet.
+**Only tested offline (39 tests in `payload/tests/remote/`, fake robot, headless browser):** Hold arms after a release, bus recovery after a real 12 V cut.
+
+**Run on the robot, result not recorded (last session, 19:56-20:06):** two short Engages with the tilt fix and wrist
+levelling, then Release arms (the host reported torque off and no error). Ask the user how the wrists and arms behaved.
+
+**Open:**
+- Wrist cameras left / right not verified. The gripper-nudge check failed both times it was logged (peak change 0.3,
+  needs 1.0): look at the dashboard while moving one gripper, then **Swap wrists** if needed.
+- Left gripper temperature glitches: check its cable and connector with the 12 V off.
+- Right HOME also moves the right arm to neutral when held to *disengage*. Use **E** when holding an object.
+- Shoulder lifts warm up while holding the arms (52 °C seen): use **Release arms** in breaks.
 
 **Goal (user, 2026-12-12):** robot and robot laptop stay home. From anywhere, one command (`xlerobot-remote`) on
 the remote laptop with the Joy-Cons gives the dashboard (cameras, temperatures) and teleop, e.g. to water plants.
@@ -34,12 +47,13 @@ dashboard that isn't overkill. Someone is usually home, so software safety comes
 below is documented for later. Cameras: head + 2 wrist USB UVC.
 
 **Resume here:**
-1. User: Tailscale login on both laptops, plug in the 3 USB cameras, then on the robot laptop
-   `ONLY=mediamtx ./scripts/install_remote_host.sh` (the MediaMTX binary download is blocked for agents).
-2. [First on-robot test](#first-on-robot-test), with someone at the robot and the wheels off the floor.
-   Agents ask before starting the host on the real robot: it opens the serial ports.
-3. Phase 2: the systemd service in daily use, all 3 cameras, Joy-Con re-attach on real hardware, a long run
-   over the internet (soak test). Then merge `remote-teleop` into main.
+1. The robot laptop already runs the current host code (`9ee87a4`; later commits changed only the client side). Start
+   the robot, then `xlerobot-remote 192.168.1.105` on the remote laptop.
+2. On the robot, with hands clear: tap CAPTURE, hold HOME to engage, check both wrists go level. Then Release arms, Hold arms.
+3. Robot laptop: `ONLY=tailscale ./scripts/install_remote_host.sh` (name `xlerobot`, disable key expiry), then
+   `ONLY=power` if not done yet.
+4. Test from a phone hotspot with plain `xlerobot-remote`: path direct or relayed, delay, all 3 cameras.
+5. Fault drills from [First on-robot test](#first-on-robot-test), a long run, then merge `remote-teleop` into main.
 
 **Robot laptop hardware (seen 2026-12-29, enumeration only, nothing streamed yet):** a USB 2.0 7-port hub (two
 chained 4-port Huasheng chips) carries both motor boards and both wrist cameras (two identical Sonix "USB2.0_CAM1",

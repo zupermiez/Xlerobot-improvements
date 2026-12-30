@@ -118,8 +118,8 @@ recovers the bus, and the operator must Engage again.
   dashboard during remote sessions.
 - Try it without hardware: `python examples/remote_host.py --fake --camera test=test` +
   `python examples/remote_client.py localhost --fake-joycons`. Offline tests: `tests/remote/`.
-- Status 2026-12-12: tested offline only (fake robot, lossy-link proxy, mocked serial). Not yet run on the
-  robot, real cameras or over the internet. The code is on branch `remote-teleop` of Xlerobot-improvements
+- Status 2026-12-30: works on the real robot over home WiFi (`xlerobot-remote 192.168.1.105`). Not yet over
+  Tailscale or the internet. The code is on branch `remote-teleop` of Xlerobot-improvements
   (pushed, not merged to main): check out that branch on both laptops until it's merged. Where to resume:
   "Status and next steps" in `docs/remote_teleop.md`.
 - Cameras: `--camera head=serial:<usb serial>` / `left_wrist=model:<vid:pid>` work in any USB port. The two
