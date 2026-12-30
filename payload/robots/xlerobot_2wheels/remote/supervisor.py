@@ -82,6 +82,7 @@ class Supervisor:
         self.head = HeadMapper()
         self.base = BaseMapper(robot.speed_levels)
         self.hold: dict[str, float] = {}  # arm goals held in READY after Home/Park
+        self.released = False  # arms limp (torque off): no arm goals may be written until _hold_arms()
         self.obs: dict[str, float] = {}
         self._cmds: queue.Queue = queue.Queue()
         self._snap: dict = {}
@@ -160,10 +161,22 @@ class Supervisor:
                     self._event("no park pose saved yet: put the arms in the rest pose and press 'Save as park'")
                     return
                 pose = park
-            self._disengage(f"{name}: arms moving to the {name} pose, engage to take over again")
+            if not self._hold_arms():
+                return
+            reason, was = f"{name}: arms moving to the {name} pose, engage to take over again", self.state
+            self._disengage(reason)
+            if was == READY:  # _disengage() only reports when it was engaged
+                self.reason = reason
+                self._event(reason)
             self.hold = dict(pose)
             if name == "home":
                 self.head.set_pose({"head_motor_1": 0.0, "head_motor_2": 0.0})
+        elif name == "release":
+            if self.state in (READY, ENGAGED):
+                self._release_arms()
+        elif name == "hold":
+            if self.state == READY and self.released and self._hold_arms():
+                self._set(READY, "arms holding where they are, press Engage")
         elif name == "save_park":
             arms = {k: v for k, v in self.obs.items() if "_arm_" in k and k.endswith(".pos")}
             if arms:
@@ -178,7 +191,7 @@ class Supervisor:
                 self._event("no wrist camera pair configured (left_wrist/right_wrist=model:...)")
             elif self.state != READY or self._ident:
                 self._event(f"can't check the wrist cameras while {self.state}")
-            else:
+            elif self._hold_arms():
                 self._start_identify(then_engage=False)
         elif name == "swap_wrists":
             if self.cams is not None and self.cams.has_pair and not self._ident:
@@ -190,6 +203,34 @@ class Supervisor:
                 self._set(CONNECTING, "retrying connect")
             elif self.state in (READY, ENGAGED):
                 self._enter_recovery("reconnect requested", all_buses=True)
+
+    def _release_arms(self) -> None:
+        """Torque off on both arms so the motors can cool. They drop if nothing supports them."""
+        self._disengage("releasing the arms")
+        self.hold = {}
+        self.released = True  # also when the write below fails halfway: some joints may be limp
+        try:
+            self.robot.release_arms()
+        except Exception as e:
+            self._event(f"releasing the arms failed: {str(e).strip()[:120]}")
+            if isinstance(e, ConnectionError):
+                self._on_bus_error(e)
+            return
+        self._set(READY, "arms released (torque off); Engage or Home holds them again")
+
+    def _hold_arms(self) -> bool:
+        """Torque back on at the present pose if the arms are released. False if that failed."""
+        if not self.released:
+            return True
+        try:
+            self.robot.hold_arms()
+        except Exception as e:
+            self._event(f"can't switch the arms back on: {str(e).strip()[:120]}")
+            if isinstance(e, ConnectionError):
+                self._on_bus_error(e)
+            return False
+        self.released = False
+        return True
 
     def _engage_blocker(self) -> str | None:
         if self.state != READY:
@@ -211,6 +252,8 @@ class Supervisor:
         blocker = self._engage_blocker()
         if blocker:
             self._event(blocker)
+            return
+        if not self._hold_arms():
             return
         if self.cams is not None and self.cams.needs_identify() and self._wrist_ports() != self._ident_failed_ports:
             self._start_identify(then_engage=True)
@@ -361,6 +404,8 @@ class Supervisor:
             self._tries = 0
             self.hold = {}
             self._set(READY, "recovered, press Engage to continue")
+            if self.released:  # reopening a bus switched its arm back on
+                self._release_arms()
 
     # ------------------------------------------------------------------ main loop
     def _connect_step(self) -> None:
@@ -371,6 +416,7 @@ class Supervisor:
                 self.robot.connect(calibrate=False, interactive=False)
             self.obs = self.robot.get_observation()
             self.head = HeadMapper(self.obs)
+            self.released = False  # connect() switches torque on
             self._tries = 0
             self._set(READY, "connected, press Engage")
         except Exception as e:
@@ -491,6 +537,7 @@ class Supervisor:
                      "received": self.rx.received, "dropped_stale": self.rx.dropped_stale,
                      "left_ok": bool(intent and intent.left.ok), "right_ok": bool(intent and intent.right.ok)},
             "obs": {k: round(v, 1) for k, v in self.obs.items() if isinstance(v, (int, float))},
+            "arms_released": self.released,
             "park_saved": Path(self.cfg.park_file).is_file(),
             "cameras": {**self.cams.status(), "identifying": self._ident is not None} if self.cams else None,
             "events": [[round(t, 1), m] for t, m in list(self.events)[-20:]],

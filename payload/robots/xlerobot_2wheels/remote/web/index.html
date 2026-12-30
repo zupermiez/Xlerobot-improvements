@@ -17,19 +17,19 @@
   .pill { display:inline-flex; align-items:center; gap:6px; color:var(--dim); }
   .dot { width:9px; height:9px; border-radius:50%; background:var(--bad); display:inline-block; }
   .dot.on { background:var(--ok); }
-  /* All cameras fit the window without scrolling: big view on top, left/right wrist in the bottom corners.
-     Only the side panel scrolls. */
+  /* Everything fits the window without scrolling: the big view uses the full height, the wrist cameras lie on
+     top of it in the bottom corners. Only the side panel scrolls. */
   main { display:grid; grid-template-columns:minmax(0,1fr) 340px; grid-template-rows:minmax(0,1fr);
          gap:12px; padding:8px 12px; flex:1; min-height:0; }
-  #videos { display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
-            grid-template-rows:minmax(0,55fr) minmax(0,45fr); gap:8px; height:100%; }
-  #videos.four { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  #videos { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); height:100%; }
   .cam { position:relative; background:#000; border:1px solid var(--line); border-radius:6px;
          aspect-ratio:4/3; overflow:hidden; cursor:pointer; height:100%; max-width:100%; }
-  .cam.main { grid-row:1; grid-column:1 / -1; justify-self:center; cursor:default; }
-  .cam.bl { grid-row:2; grid-column:1; justify-self:start; }
-  .cam.br { grid-row:2; grid-column:-2; justify-self:end; }
-  .cam.bc { grid-row:2; grid-column:2; justify-self:center; }
+  .cam { grid-area:1 / 1; }
+  .cam.main { justify-self:center; cursor:default; }
+  .cam:not(.main) { z-index:1; height:45%; max-width:45%; align-self:end; border-color:var(--dim); }
+  .cam.bl { justify-self:start; }
+  .cam.br { justify-self:end; }
+  .cam.bc { justify-self:center; }
   .cam iframe { width:100%; height:100%; border:0; pointer-events:none; }
   .cam label { position:absolute; left:8px; top:6px; background:#000a; padding:1px 6px; border-radius:4px;
                font-size:12px; }
@@ -79,6 +79,7 @@
       <div class="btns">
         <button id="engage" class="big" onclick="toggleEngage()">ENGAGE <small>(E)</small></button>
         <button id="stop" class="big" onclick="send('stop')">STOP <small>(Space)</small></button>
+        <button id="release" hidden style="grid-column:span 2" onclick="send(snap.arms_released ? 'hold' : 'release')"></button>
         <button onclick="send('home')">Home pose</button>
         <button id="park" onclick="send('park')">Park</button>
         <button onclick="if(confirm('Save the arms\' current pose as the park pose?')) send('save_park')">Save as park</button>
@@ -112,6 +113,8 @@
 </main>
 <script>
 const COLORS = { READY:"#1c2d44", ENGAGED:"#1f3d2a", RECOVERING:"#3a2a12", CONNECTING:"#2a2a2a", FAULT:"#4a1a1a" };
+// null when the robot serves this page; the remote laptop's own server (remote/local_page.py) fills it in
+const ROBOT = /*ROBOT*/null || { host: location.hostname, port: location.port };
 let ws, snap = {}, speedBuilt = false;
 const $ = id => document.getElementById(id);
 
@@ -125,7 +128,11 @@ document.addEventListener("keydown", e => {
 });
 
 async function setupVideo() {
-  const cfg = await (await fetch("/config.json")).json();
+  let cfg;
+  while (!cfg) {  // the page can be open before the robot answers
+    try { const r = await fetch("/config.json"); if (r.ok) cfg = await r.json(); } catch (e) {}
+    if (!cfg) await new Promise(done => setTimeout(done, 2000));
+  }
   const box = $("videos");
   if (!cfg.cameras.length) { $("novideo").textContent = cfg.video_note || "No video."; $("novideo").hidden = false; return; }
   // left_wrist / right_wrist always get their own corner; the first other camera is the big view
@@ -136,11 +143,10 @@ async function setupVideo() {
     if (cfg.cameras.includes("right_wrist")) take("right_wrist", "br");
   }
   cfg.cameras.forEach(name => { if (!slots[name] && free.length) take(name, free[0]); });
-  box.classList.toggle("four", Object.values(slots).includes("bc"));
   cfg.cameras.filter(name => slots[name]).forEach(name => {
     const d = document.createElement("div");
     d.className = "cam " + slots[name];
-    const src = `${location.protocol}//${location.hostname}:${cfg.video_port}/${name}/?controls=false&muted=true&autoplay=true&playsinline=true`;
+    const src = `${location.protocol}//${ROBOT.host}:${cfg.video_port}/${name}/?controls=false&muted=true&autoplay=true&playsinline=true`;
     d.innerHTML = `<iframe src="${src}" allow="autoplay"></iframe><label>${name}</label>`;
     // click = trade places with the big view, by CSS class only: moving the element would reload the stream
     d.onclick = () => { const m = box.querySelector(".main"); if (!m || m === d) return;
@@ -163,6 +169,10 @@ function render(s) {
   $("jl").classList.toggle("on", !!L.left_ok); $("jr").classList.toggle("on", !!L.right_ok);
   const eng = $("engage"); eng.classList.toggle("on", s.state === "ENGAGED");
   eng.innerHTML = (s.state === "ENGAGED" ? "DISENGAGE" : "ENGAGE") + " <small>(E)</small>";
+  const rel = $("release"); rel.hidden = s.arms_released === undefined;  // an older robot host can't do it
+  rel.textContent = s.arms_released ? "Hold arms (torque on)" : "Release arms (torque off)";
+  rel.style.borderColor = s.arms_released ? "var(--warn)" : "";
+  rel.title = s.arms_released ? "Hold the arms where they are now" : "Arms go limp so the motors can cool";
   $("park").disabled = !s.park_saved; $("park").title = s.park_saved ? "" : "Save a park pose first";
 
   if (!speedBuilt && s.max_speed_level !== undefined) {
@@ -203,7 +213,7 @@ function render(s) {
 }
 
 function connect() {
-  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${ROBOT.host}${ROBOT.port ? ":" + ROBOT.port : ""}/ws`);
   ws.onopen = () => $("wsdot").classList.add("on");
   ws.onmessage = e => render(JSON.parse(e.data));
   ws.onclose = () => { $("wsdot").classList.remove("on"); $("state").textContent = "OFFLINE";

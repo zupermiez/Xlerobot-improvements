@@ -226,6 +226,128 @@ def test_real_overheating_disengages_within_a_second_despite_low_garbage():
     engage(sup, rx)
 
 
+def test_release_arms_and_engage_or_home_holds_them_again():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    sup.command("release")  # works while engaged; the fake robot asserts no arm goal is written while limp
+    for _ in range(5):
+        rx.feed(rbtn={"y"})
+        sup.step(0.02)
+    assert sup.state == READY and not robot.arms_torque and "released" in sup.reason
+    assert robot.actions[-1] == {"x.vel": 0.0, "theta.vel": 0.0}
+    engage(sup, rx)
+    assert robot.arms_torque and not sup.released
+    sup.command("release")
+    sup.step(0.02)
+    sup.command("home")
+    sup.step(0.02)
+    assert robot.arms_torque and robot.actions[-1]["left_arm_wrist_flex.pos"] == 0.0
+    sup.command("release")  # drops the held home pose too
+    sup.step(0.02)
+    sup.command("stop")
+    sup.step(0.02)
+    assert not robot.arms_torque
+    sup.command("hold")
+    sup.step(0.02)
+    assert robot.arms_torque and sup.state == READY and not any("_arm_" in k for k in robot.actions[-1])
+
+
+def test_released_arms_stay_released_through_bus_recovery():
+    sup, robot, rx = make()
+    sup.command("release")
+    sup.step(0.02)
+    robot.unplug("bus2")
+    sup.step(0.02)
+    assert sup.state == RECOVERING
+    robot.replug("bus2")
+    for _ in range(3):
+        sup.step(0.02)
+    assert sup.state == READY and sup.released and not robot.arms_torque
+
+
+def test_failed_torque_on_does_not_engage():
+    sup, robot, rx = make()
+    sup.command("release")
+    sup.step(0.02)
+    rx.feed()
+    robot.unplug("bus1")
+    sup._handle("engage", None)
+    assert sup.state != ENGAGED and sup.released
+
+
+def test_home_while_ready_is_logged():
+    sup, robot, rx = make()
+    sup.command("home")
+    sup.step(0.02)
+    assert any("home: arms moving" in e for _, e in sup.events)
+
+
+def test_real_robot_holds_present_pose_before_torque_on(tmp_path):
+    from unittest import mock
+
+    from lerobot.robots.xlerobot_2wheels import XLerobot2Wheels, XLerobot2WheelsConfig
+
+    robot = XLerobot2Wheels(XLerobot2WheelsConfig(id="test_release", calibration_dir=tmp_path, cameras={}))
+    calls = []
+    patches = []
+    for name, bus in (("bus1", robot.bus1), ("bus2", robot.bus2)):
+        patches += [
+            mock.patch.object(bus, "sync_read", side_effect=lambda reg, motors, **k: dict.fromkeys(motors, 1234)),
+            mock.patch.object(bus, "sync_write", side_effect=lambda reg, vals, n=name, **k: calls.append((n, reg, vals))),
+            mock.patch.object(bus, "write", side_effect=lambda *a, **k: None),
+            mock.patch.object(bus, "configure_motors", side_effect=lambda *a, **k: None),
+            mock.patch.object(bus, "disable_torque", side_effect=lambda m=None, n=name, **k: calls.append((n, "off", m))),
+            mock.patch.object(bus, "enable_torque", side_effect=lambda m=None, n=name, **k: calls.append((n, "on", m))),
+        ]
+    for p in patches:
+        p.start()
+    try:
+        robot.release_arms()
+        assert calls == [("bus1", "off", robot.left_arm_motors), ("bus2", "off", robot.right_arm_motors)]
+        for energize in (robot.hold_arms, robot.configure):  # configure() = host restart
+            calls.clear()
+            energize()
+            for bus, arm in (("bus1", robot.left_arm_motors), ("bus2", robot.right_arm_motors)):
+                kinds = [c[1] for c in calls if c[0] == bus]
+                assert kinds.index("Goal_Position") < kinds.index("on")
+                goal = next(c[2] for c in calls if c[:2] == (bus, "Goal_Position"))
+                assert set(arm) <= set(goal) and set(goal.values()) == {1234}
+                assert not any("wheel" in m for m in goal)
+    finally:
+        for p in patches:
+            p.stop()
+
+
+def test_short_plus_press_is_counted_as_home():
+    """PLUS released during the 2 s recalibration used to swallow the press."""
+    from unittest import mock
+
+    from lerobot.robots.xlerobot_2wheels.remote.joycon_source import _fixed_axes_class
+
+    cls = _fixed_axes_class()
+    jc = object.__new__(cls)
+    buffer = [("plus", 1)]
+
+    def events():
+        while buffer:
+            yield buffer.pop(0)
+
+    jc.joycon = mock.MagicMock()
+    jc.joycon.is_right.return_value = True
+    jc.joycon.get_stick_right_vertical.return_value = 1900
+    jc.joycon.get_stick_right_horizontal.return_value = 2100
+    jc.button = mock.MagicMock(events=events)
+    jc.reset_joycon = lambda: buffer.append(("plus", 0))  # let go while it recalibrates
+    jc.get_orientation = lambda: (0.0, 0.0, 0.0)
+    jc.joycon_stick_v_0, jc.joycon_stick_h_0 = 1900, 2100
+    jc.position, jc.offset_position_m = [0, 0, 0], [0, 0, 0]
+    jc.change_down_to_gripper, jc.last_gripper_button_state, jc.gripper_state = False, 0, 1
+    jc.next_episode_button = jc.restart_episode_button = jc.reset_button = 0
+    _, _, control = jc.common_update()
+    assert control != 8  # the old signal misses it
+    assert jc.home_presses == 1
+
+
 def test_home_holds_zero_pose(tmp_path):
     sup, robot, rx = make(park_file=tmp_path / "park.json")
     engage(sup, rx)

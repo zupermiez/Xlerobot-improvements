@@ -91,7 +91,9 @@ xlerobot-remote            # or: xlerobot-remote <robot-tailscale-name-or-ip>
 ```
 1. Preflight: Tailscale up, robot reachable, service answering, path **direct** or relayed, Joy-Cons
    live (runs `joycon_doctor.py` if one is missing).
-2. Opens the dashboard: `http://xlerobot:8080`.
+2. Opens the dashboard: `http://localhost:8088`. The page is this laptop's own `remote/web/index.html` (edit, reload,
+   no robot update); data, buttons and video go straight to the robot. The robot's copy at `http://xlerobot:8080`
+   still works from any device.
 3. Status line: `READY | rtt 34 ms | L● R● | robot 50 Hz | ...`.
 4. **Engage**: hold **HOME** on the right Joy-Con for 1 s, or press Engage / `E` in the dashboard.
    Hold HOME again to disengage. **Space** in the dashboard = STOP.
@@ -120,10 +122,12 @@ wherever it's plugged in. The two wrist cameras are the same model and report th
 - A replugged camera (new `/dev/videoN`) is picked up within 3 s. MediaMTX reads `~/.cache/.../xlerobot_remote/cams/<name>`
   symlinks that the host keeps pointed at the right device.
 
-Dashboard: all cameras at once without scrolling (big view on top, left wrist bottom-left, right wrist
-bottom-right; click a small one to trade places with the big one; no stream restarts), state and
+Dashboard: all cameras at once without scrolling (big view at full height, left / right wrist laid over
+its bottom corners; click a small one to trade places with the big one; no stream restarts), state and
 reason, client link age, Joy-Con L/R, motor table (position, °C, V, mA, load %, error flags), events,
-base speed level (capped by `--max-speed-level`), Home / Park / Save as park / Reconnect buses.
+base speed level (capped by `--max-speed-level`), Release arms / Home / Park / Save as park / Reconnect buses.
+**Release arms** switches torque off on both arms so the motors can cool (they drop; head and wheels stay on).
+**Hold arms**, Engage or Home switch it back on at the pose the arms are in.
 **Park** first needs a pose: put the arms in their rest position by hand (disengaged, at the
 robot) or drive them there, then **Save as park**. Park before cutting power so they don't drop.
 
@@ -189,7 +193,8 @@ With someone at the robot, wheels off the floor, nothing else holding the ports
 - `payload/robots/xlerobot_2wheels/remote/`: `supervisor.py` (state machine, watchdogs, recovery, wrist camera
   check), `cameras.py` (discovery by serial/model, device symlinks, frame probe, left/right decision),
   `protocol.py` (UDP intent/ack), `teleop_logic.py` (same IK math as the 7_ script), `telemetry.py`,
-  `web.py` + `web/index.html`, `video.py`, `host.py`, `client.py`, `joycon_source.py`, `fake_robot.py`
+  `web.py` + `web/index.html`, `video.py`, `host.py`, `client.py`, `local_page.py` (dashboard page
+  served on the remote laptop), `joycon_source.py`, `fake_robot.py`
 - `payload/robots/xlerobot_2wheels/xlerobot_2wheels.py`: `connect(interactive=False)`, `reconnect_bus()`,
   `probe_bus()` (3-omniwheel `xlerobot.py` doesn't have these yet)
 - `payload/examples/remote_host.py`, `remote_client.py`; `payload/tests/remote/` (offline tests, run with

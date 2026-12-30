@@ -486,6 +486,11 @@ class XLerobot2Wheels(Robot):
             self.bus2.write("Operating_Mode", name, OperatingMode.VELOCITY.value)
         
         
+        # The servos keep their last goal through a torque-off. If the arms moved since (released from the
+        # dashboard, pushed by hand), torque-on would snap them back to it: aim at where they are now.
+        self._goal_to_present(self.bus1, self.left_arm_motors + self.head_motors)
+        self._goal_to_present(self.bus2, self.right_arm_motors)
+
         # Retry: a status packet is occasionally lost as a neighbouring servo energizes,
         # and the upstream default (1 try) aborts the whole connect on that.
         self.bus1.enable_torque(num_retry=3)
@@ -905,6 +910,30 @@ class XLerobot2Wheels(Robot):
             if set(arm_ids) <= answers and (port == bus.port or answers & set(only_ids)):
                 return port
         return None
+
+    @staticmethod
+    def _goal_to_present(bus: FeetechMotorsBus, motors: list[str]) -> None:
+        if motors:  # raw values: normalizing would clip a joint resting outside its calibrated range
+            present = bus.sync_read("Present_Position", motors, normalize=False, num_retry=3)
+            bus.sync_write("Goal_Position", present, normalize=False, num_retry=3)
+
+    def release_arms(self) -> None:
+        """Torque off on both arms (they go limp). Head and wheels are left alone. Don't write arm goals
+        until hold_arms(): on these servos a goal write may switch torque back on."""
+        for bus, motors in ((self.bus1, self.left_arm_motors), (self.bus2, self.right_arm_motors)):
+            if motors:
+                bus.disable_torque(motors, num_retry=3)
+
+    def hold_arms(self) -> None:
+        """Torque back on, holding both arms wherever they are now."""
+        for bus, motors in ((self.bus1, self.left_arm_motors), (self.bus2, self.right_arm_motors)):
+            if not motors:
+                continue
+            self._goal_to_present(bus, motors)
+            bus.enable_torque(motors, num_retry=3)
+            if self._slew is not None:
+                present = bus.sync_read("Present_Position", motors, num_retry=3)
+                self._slew.seed({f"{k}.pos": v for k, v in present.items()})
 
     def _configure_bus(self, name: str) -> None:
         """configure() for one bus. Before torque-on, Goal_Position is set to the present

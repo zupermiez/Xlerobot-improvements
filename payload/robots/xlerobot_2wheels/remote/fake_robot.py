@@ -33,6 +33,7 @@ class FakeXLerobot2Wheels:
         self.is_connected = False
         self.actions: list[dict] = []
         self.base_stops = 0
+        self.arms_torque = True
         self.reconnects: dict[str, int] = {"bus1": 0, "bus2": 0}
         self._fail = {"bus1": 0, "bus2": 0}
         self._unplugged = set()
@@ -78,6 +79,8 @@ class FakeXLerobot2Wheels:
             if len(self.actions) > 2000:
                 del self.actions[:1000]
         for k, v in action.items():
+            if "_arm_" in k and not self.arms_torque:
+                raise AssertionError(f"arm goal written while the arms are released: {k}")
             if k.endswith(".pos") and k in self.pos:
                 self.pos[k] = float(v)
             elif k in self.vel:
@@ -88,6 +91,16 @@ class FakeXLerobot2Wheels:
         self._check("bus2")
         self.vel = {"x.vel": 0.0, "theta.vel": 0.0}
         self.base_stops += 1
+
+    def release_arms(self) -> None:
+        self._check("bus1")
+        self._check("bus2")
+        self.arms_torque = False
+
+    def hold_arms(self) -> None:
+        self._check("bus1")
+        self._check("bus2")
+        self.arms_torque = True
 
     def bus_by_name(self, name: str):
         return {"bus1": self.bus1, "bus2": self.bus2}[name]
@@ -105,6 +118,7 @@ class FakeXLerobot2Wheels:
     def reconnect_bus(self, name: str) -> None:
         self._check(name)
         self.bus_by_name(name).is_connected = True
+        self.arms_torque = True
         self.reconnects[name] += 1
 
     def read_register(self, bus_name: str, register: str) -> dict[str, int]:

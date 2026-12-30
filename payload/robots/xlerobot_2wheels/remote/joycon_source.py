@@ -28,6 +28,8 @@ def _fixed_axes_class():
     from joyconrobotics import JoyconRobotics
 
     class FixedAxesJoyconRobotics(JoyconRobotics):
+        home_presses = 0  # PLUS presses so far. button_control can't tell: see common_update
+
         def __init__(self, device, **kwargs):
             super().__init__(device, **kwargs)
             if self.joycon.is_right():
@@ -65,6 +67,9 @@ def _fixed_axes_class():
             for event_type, status in self.button.events():
                 if (right and event_type == "plus" and status == 1) or (not right and event_type == "minus" and status == 1):
                     self.reset_button = 1
+                    # reset_joycon() blocks 2 s. A PLUS released meanwhile is the next event in this loop and
+                    # clears reset_button, so the press was never reported (2026-12-30). Count it first.
+                    self.home_presses += 1
                     self.reset_joycon()
                 elif right and event_type == "a":
                     self.next_episode_button = status
@@ -153,16 +158,16 @@ class Hand:
             self.attaching = False
 
     def read(self) -> tuple[HandIntent, int]:
-        """(intent for this hand, button_control from joyconrobotics: 8 = reset/home)."""
+        """(intent for this hand, number of PLUS / MINUS presses since it attached)."""
         if not self.ok:
             self.ensure()
             return HandIntent(), 0
         try:
-            pose, grip, ctrl = self.jc.get_control()
+            pose, grip, _ = self.jc.get_control()
             j = self.jc.joycon
             names = RIGHT_BUTTONS if self.side == "right" else LEFT_BUTTONS
             btn = frozenset(n for n in names if getattr(j, f"get_button_{n}")() == 1)
-            return HandIntent(True, tuple(float(v) for v in pose), float(grip), btn), int(ctrl or 0)
+            return HandIntent(True, tuple(float(v) for v in pose), float(grip), btn), self.jc.home_presses
         except Exception as e:
             logger.warning(f"[joycon] {self.side} read failed: {e}")
             self.jc = None

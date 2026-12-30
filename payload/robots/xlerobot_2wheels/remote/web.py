@@ -2,7 +2,7 @@
 
 The websocket pushes the supervisor snapshot 5×/s and accepts commands as JSON
 {"cmd": "engage" | "disengage" | "stop" | "home" | "park" | "save_park" | "reconnect" | "speed" |
-"identify_cams" | "swap_wrists", "arg": ...}.
+"identify_cams" | "swap_wrists" | "release" | "hold", "arg": ...}.
 Runs in its own thread with its own asyncio loop and never touches the serial ports.
 Video isn't served here: the page embeds MediaMTX's WebRTC players (port 8889).
 """
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 PAGE = Path(__file__).parent / "web" / "index.html"
 COMMANDS = {"engage", "disengage", "stop", "home", "park", "save_park", "reconnect", "speed", "identify_cams",
-            "swap_wrists"}
+            "swap_wrists", "release", "hold"}
 
 
 class DashboardServer:

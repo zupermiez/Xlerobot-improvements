@@ -29,6 +29,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from . import local_page
 from .protocol import CONTROL_PORT, IntentSender
 
 logger = logging.getLogger(__name__)
@@ -179,7 +180,9 @@ def main(argv=None) -> None:
     if not args.skip_preflight:
         preflight(args.host, args.web_port, args.fake_joycons)
     if not args.no_browser:
-        threading.Thread(target=webbrowser.open, args=(f"http://{args.host}:{args.web_port}",), daemon=True).start()
+        url = local_page.start(args.host, args.web_port)  # this laptop's page, the robot's data
+        print(f"Dashboard: {url}  (the robot's own copy: http://{args.host}:{args.web_port})")
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
 
     if args.fake_joycons:
         from .joycon_source import FakeHand as HandCls
@@ -197,7 +200,7 @@ def main(argv=None) -> None:
 
     req = {"engage": 0, "disengage": 0, "home": 0}
     home_down_since = None
-    last_ctrl = 0
+    plus_seen = 0
     status = StatusLine()
     period = 1.0 / SEND_HZ
     print("\nStreaming. Hold HOME 1 s (right Joy-Con) or press Engage in the dashboard to take control. Ctrl-C quits.")
@@ -205,7 +208,7 @@ def main(argv=None) -> None:
         while True:
             t0 = time.monotonic()
             li, _ = left.read()
-            ri, ctrl = right.read()
+            ri, plus = right.read()
             # HOME held for ENGAGE_HOLD_S toggles engage, decided by the robot's last reported state
             if "home" in ri.btn:
                 if home_down_since is None:
@@ -216,9 +219,10 @@ def main(argv=None) -> None:
                     home_down_since = -1  # once per hold
             else:
                 home_down_since = None
-            if ctrl == 8 and last_ctrl != 8:
-                req["home"] += 1
-            last_ctrl = ctrl
+            if ri.ok:
+                if plus > plus_seen:
+                    req["home"] += 1
+                plus_seen = plus  # starts over at 0 when the Joy-Con re-attaches
             sender.send(li, ri, 0, req)
             extra = " ".join(f"[{h.side}: {h.attach_error}]" for h in (left, right) if not h.ok and h.attach_error)
             status.show(sender, (left, right), extra)
