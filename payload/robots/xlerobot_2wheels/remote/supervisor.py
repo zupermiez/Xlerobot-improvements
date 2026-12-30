@@ -93,6 +93,7 @@ class Supervisor:
         self._sid: str | None = None
         self._req_seen: dict[str, int] = {}
         self._warned_temp: set[str] = set()
+        self._hot_reason: str | None = None  # READY reason set by an over-temperature disengage
         self._hands: dict[str, bool] = {}
         self.rx.state_fn = lambda: (self.state, self.reason, self.hz)
         self.cams = cameras  # cameras.CameraSet or None
@@ -425,6 +426,14 @@ class Supervisor:
                 self._warned_temp.discard(motor)
             if temp >= TEMP_STOP_C and self.state == ENGAGED and prefix.endswith("arm"):
                 self._disengage(f"{motor} at {temp:.0f} °C: let it cool before engaging")
+                self._hot_reason = self.reason
+        if self._hot_reason is None:
+            return
+        if self.state != READY or self.reason != self._hot_reason:
+            self._hot_reason = None  # something else happened since
+        elif all(self.telemetry.hottest(arm)[1] < TEMP_STOP_C for arm in ("left_arm", "right_arm")):
+            self._hot_reason = None
+            self._set(READY, "arm temperatures OK again, press Engage")
 
     def _clamp_base(self, action: dict[str, float]) -> None:
         if "x.vel" in action:

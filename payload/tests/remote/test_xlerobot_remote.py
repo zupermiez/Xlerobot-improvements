@@ -184,6 +184,48 @@ def test_overheated_arm_disengages():
     assert sup.state == READY
 
 
+def _temps(sup, robot, rx, readings, motor="left_arm_gripper"):
+    """Feed one temperature reading at a time to `motor` through full telemetry rotations."""
+    normal = type(robot).read_register
+    for t in readings:
+        def read(bus, register, t=t):
+            values = normal(robot, bus, register)
+            if register == "Present_Temperature" and motor in values:
+                values[motor] = t
+            return values
+        robot.read_register = read
+        for _ in range(10):  # 2 buses x 5 registers
+            rx.feed()
+            sup.step(0.02)
+
+
+def test_garbage_temperature_readings_do_not_disengage():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    # shape of the 2026-12-30 log: 33 °C with isolated jumps
+    _temps(sup, robot, rx, [33] * 9 + [150, 33, 33, 93, 73, 33, 67, 33, 33, 126, 33])
+    assert sup.state == ENGAGED, sup.reason
+    m = sup.telemetry.snapshot()["motors"]["left_arm_gripper"]
+    assert (m["temp"], m["temp_raw"], m["temp_glitches"]) == (33, 33, 5)
+    assert not any("is hot" in e for _, e in sup.events)
+
+
+def test_real_overheating_disengages_within_a_second_despite_low_garbage():
+    sup, robot, rx = make()
+    engage(sup, rx)
+    _temps(sup, robot, rx, [60] * 9 + [66] * 4)
+    assert sup.state == ENGAGED
+    _temps(sup, robot, rx, [66])  # 5th of 9: 5 x 0.2 s
+    assert sup.state == READY and "left_arm_gripper" in sup.reason
+    _temps(sup, robot, rx, [66, 0, 66, 66, 0])
+    sup.command("engage")
+    sup.step(0.02)
+    assert sup.state == READY and "let it cool" in sup.reason
+    _temps(sup, robot, rx, [50] * 9)  # cooled: the message clears, it stays disengaged until asked
+    assert sup.state == READY and "OK again" in sup.reason
+    engage(sup, rx)
+
+
 def test_home_holds_zero_pose(tmp_path):
     sup, robot, rx = make(park_file=tmp_path / "park.json")
     engage(sup, rx)

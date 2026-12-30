@@ -138,7 +138,7 @@ robot) or drive them there, then **Save as park**. Park before cutting power so 
 | bus stops answering / USB re-enumerated (ttyACM1 → ttyACM2) | base stopped, bus reopened and reconfigured with backoff (goal = present pose before torque-on); READY, needs Engage |
 | 12 V off / board unplugged at start | keeps retrying the connect |
 | head or wheel motor missing | skipped (`XLEROBOT_SKIP_MISSING_MOTORS` defaults to 1 here); arm motors are never skipped |
-| arm motor ≥ 55 °C / ≥ 65 °C | warning / disengage, won't engage until cooler |
+| arm motor ≥ 55 °C / ≥ 65 °C | warning / disengage, won't engage until cooler. Uses the median of the last 9 readings (~2 s), so a single bad reading is ignored and a real rise acts after ~1 s |
 | no calibration file | FAULT on the dashboard (needs a person) |
 | wrist cameras in new ports | first Engage twitches each gripper to tell left from right, then engages |
 | camera unplugged / replugged | its view goes blank / comes back within ~3 s on the new device |
