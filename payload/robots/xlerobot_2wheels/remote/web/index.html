@@ -8,7 +8,7 @@
   :root { --bg:#111418; --panel:#1a1f25; --line:#2a313a; --text:#e6e9ed; --dim:#8b949e;
           --ok:#3fb950; --warn:#d29922; --bad:#f85149; --info:#58a6ff; }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.35 system-ui, sans-serif; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--text); font:14px/1.35 system-ui, sans-serif; }
   .num { font-variant-numeric:tabular-nums; font-family:ui-monospace, monospace; }
   header { display:flex; gap:16px; align-items:center; padding:8px 14px; background:var(--panel);
            border-bottom:1px solid var(--line); flex-wrap:wrap; }
@@ -17,16 +17,25 @@
   .pill { display:inline-flex; align-items:center; gap:6px; color:var(--dim); }
   .dot { width:9px; height:9px; border-radius:50%; background:var(--bad); display:inline-block; }
   .dot.on { background:var(--ok); }
-  main { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:12px; padding:12px; }
-  #videos { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:auto auto; gap:8px; }
+  /* All cameras fit the window without scrolling: big view on top, left/right wrist in the bottom corners.
+     Only the side panel scrolls. */
+  main { display:grid; grid-template-columns:minmax(0,1fr) 340px; grid-template-rows:minmax(0,1fr);
+         gap:12px; padding:8px 12px; flex:1; min-height:0; }
+  #videos { display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+            grid-template-rows:minmax(0,55fr) minmax(0,45fr); gap:8px; height:100%; }
+  #videos.four { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .cam { position:relative; background:#000; border:1px solid var(--line); border-radius:6px;
-         aspect-ratio:4/3; overflow:hidden; cursor:pointer; }
-  .cam.main { grid-column:1 / span 2; cursor:default; }
+         aspect-ratio:4/3; overflow:hidden; cursor:pointer; height:100%; max-width:100%; }
+  .cam.main { grid-row:1; grid-column:1 / -1; justify-self:center; cursor:default; }
+  .cam.bl { grid-row:2; grid-column:1; justify-self:start; }
+  .cam.br { grid-row:2; grid-column:-2; justify-self:end; }
+  .cam.bc { grid-row:2; grid-column:2; justify-self:center; }
   .cam iframe { width:100%; height:100%; border:0; pointer-events:none; }
   .cam label { position:absolute; left:8px; top:6px; background:#000a; padding:1px 6px; border-radius:4px;
                font-size:12px; }
   #novideo { color:var(--dim); padding:40px; text-align:center; border:1px dashed var(--line); border-radius:6px; }
-  aside { display:flex; flex-direction:column; gap:12px; }
+  aside { display:flex; flex-direction:column; gap:12px; min-height:0; overflow-y:auto; }
+  aside > section { flex-shrink:0; }
   section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; }
   h2 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); }
   .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
@@ -45,7 +54,8 @@
   #events { font-size:12px; max-height:180px; overflow:auto; color:var(--dim); }
   #events div { padding:1px 0; border-bottom:1px solid #222; }
   #speed button.sel { border-color:var(--info); background:#1c2d44; }
-  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+  @media (max-width: 900px) { body { height:auto; } main { display:block; } #videos { height:85vh; margin-bottom:12px; }
+    aside { overflow:visible; } }
 </style>
 </head>
 <body>
@@ -118,14 +128,23 @@ async function setupVideo() {
   const cfg = await (await fetch("/config.json")).json();
   const box = $("videos");
   if (!cfg.cameras.length) { $("novideo").textContent = cfg.video_note || "No video."; $("novideo").hidden = false; return; }
-  cfg.cameras.forEach((name, i) => {
+  // left_wrist / right_wrist always get their own corner; the first other camera is the big view
+  const slots = {}, free = ["main", "bl", "br", "bc"];
+  const take = (name, slot) => { slots[name] = slot; free.splice(free.indexOf(slot), 1); };
+  if (cfg.cameras.length > 1) {
+    if (cfg.cameras.includes("left_wrist")) take("left_wrist", "bl");
+    if (cfg.cameras.includes("right_wrist")) take("right_wrist", "br");
+  }
+  cfg.cameras.forEach(name => { if (!slots[name] && free.length) take(name, free[0]); });
+  box.classList.toggle("four", Object.values(slots).includes("bc"));
+  cfg.cameras.filter(name => slots[name]).forEach(name => {
     const d = document.createElement("div");
-    d.className = "cam" + (i === 0 ? " main" : "");
+    d.className = "cam " + slots[name];
     const src = `${location.protocol}//${location.hostname}:${cfg.video_port}/${name}/?controls=false&muted=true&autoplay=true&playsinline=true`;
     d.innerHTML = `<iframe src="${src}" allow="autoplay"></iframe><label>${name}</label>`;
-    // swap with the main view by CSS only, so no stream reconnects
-    d.onclick = () => { const m = box.querySelector(".main"); if (m === d) return;
-      m.classList.remove("main"); d.classList.add("main"); box.prepend(d); };
+    // click = trade places with the big view, by CSS class only: moving the element would reload the stream
+    d.onclick = () => { const m = box.querySelector(".main"); if (!m || m === d) return;
+      [m.className, d.className] = [d.className, m.className]; };
     box.appendChild(d);
   });
 }

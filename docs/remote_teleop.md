@@ -120,7 +120,8 @@ wherever it's plugged in. The two wrist cameras are the same model and report th
 - A replugged camera (new `/dev/videoN`) is picked up within 3 s. MediaMTX reads `~/.cache/.../xlerobot_remote/cams/<name>`
   symlinks that the host keeps pointed at the right device.
 
-Dashboard: cameras (click a small one to make it the big one; no stream restarts), state and
+Dashboard: all cameras at once without scrolling (big view on top, left wrist bottom-left, right wrist
+bottom-right; click a small one to trade places with the big one; no stream restarts), state and
 reason, client link age, Joy-Con L/R, motor table (position, °C, V, mA, load %, error flags), events,
 base speed level (capped by `--max-speed-level`), Home / Park / Save as park / Reconnect buses.
 **Park** first needs a pose: put the arms in their rest position by hand (disengaged, at the
