@@ -5,6 +5,7 @@
 #
 # See docs/remote_teleop.md.
 set -euo pipefail
+[ "$(id -u)" -ne 0 ] || { echo "Run this as your normal user, not with sudo: ./scripts/install_remote_client.sh (it asks for sudo itself where needed)"; exit 1; }
 
 WORKDIR="${XLEROBOT_WORKDIR:-$HOME/codeprojects/LEROBOT}"
 LEROBOT_DIR="$WORKDIR/lerobot"

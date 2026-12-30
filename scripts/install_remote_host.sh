@@ -8,6 +8,7 @@
 #
 # See docs/remote_teleop.md.
 set -euo pipefail
+[ "$(id -u)" -ne 0 ] || { echo "Run this as your normal user, not with sudo: ./scripts/install_remote_host.sh (it asks for sudo itself where needed)"; exit 1; }
 
 WORKDIR="${XLEROBOT_WORKDIR:-$HOME/codeprojects/LEROBOT}"
 LEROBOT_DIR="$WORKDIR/lerobot"
@@ -35,6 +36,16 @@ if want tailscale; then
   if command -v tailscale >/dev/null; then
     if tailscale status >/dev/null 2>&1; then
       echo "    already logged in: $(tailscale ip -4 2>/dev/null | head -1)"
+      cur="$(tailscale status --json 2>/dev/null | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["Self"]["HostName"])' 2>/dev/null || true)"
+      if [ -n "$cur" ] && [ "$cur" != "$TS_HOSTNAME" ]; then
+        echo "    its Tailscale name is '$cur'; the remote client looks for '$TS_HOSTNAME' by default"
+        if ask "    Rename it to '$TS_HOSTNAME' (sudo tailscale set --hostname=$TS_HOSTNAME)?"; then
+          sudo tailscale set --hostname="$TS_HOSTNAME"
+          echo "    renamed. If the admin console shows another name (renamed there by hand), rename it there too."
+        else
+          echo "    kept '$cur': connect from the remote laptop with: xlerobot-remote $cur"
+        fi
+      fi
     elif ask "    Log this laptop in as '$TS_HOSTNAME' (sudo tailscale up --hostname=$TS_HOSTNAME)?"; then
       sudo tailscale up --hostname="$TS_HOSTNAME"
     fi
