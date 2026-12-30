@@ -128,6 +128,14 @@ recovers the bus, and the operator must Engage again.
 - `examples/7_*` still has its own copy of the teleop classes. `remote/teleop_logic.py` repeats the
   same arm math (a test checks it). Head and base speeds there are per-second instead of per-loop.
 
+## Something broke? Search the index first
+
+`../Xlerobot-improvements/docs/troubleshooting_index.md` lists symptoms and exact error texts with the check, likely cause, fix
+and evidence. Search it before debugging: `grep -niE "<part of the error>" ../Xlerobot-improvements/docs/troubleshooting_index.md`.
+Checks can be done in any order, and nothing has to be tried offline first. The labels show which ones open a motor port or move
+the robot: ask the user before those. After solving a problem, add it to the index. Evidence from other teams' robots
+(current as torque, arm lift, power, training) is in `docs/community_findings.md` there.
+
 ## Lessons from another team (read before hardware work)
 
 `../Xlerobot-improvements/docs/field_guide_lessons.md` distils the

@@ -52,7 +52,9 @@ Status and next steps: `docs/remote_teleop.md`. Hardware history (bus2 dropout, 
    every layer (conda env, python deps, DKMS driver, joycond, udev
    rules, Bluetooth pairing/connection, serial ports, calibration
    files) and will usually point straight at the broken layer.
-4. Check `docs/known_issues.md` before treating a crash as new — the
+4. Search `docs/troubleshooting_index.md` for the error text or symptom before
+   debugging: it links to the details and says which checks touch the robot.
+   Add new problems to it once solved. Then check `docs/known_issues.md` before treating a crash as new — the
    head-motor `ConnectionError` in particular is already fixed here,
    so if it recurs, check whether `payload/robots/xlerobot/xlerobot.py`
    actually got copied into the live `lerobot` checkout by
@@ -84,7 +86,10 @@ payload/CLAUDE.lerobot.md      — installed as lerobot/CLAUDE.md (context for
                                  sessions opened in the lerobot checkout)
 docs/joycon_teleop_setup.md    — full Joy-Con recipe + manual steps
 docs/keyboard_teleop_setup.md  — keyboard teleop recipe
+docs/troubleshooting_index.md  — START HERE when something breaks: symptom -> check -> cause -> fix
 docs/known_issues.md           — bugs found + fixes applied
+docs/community_findings.md     — problems, fixes and data from other XLeRobot builds (current as torque,
+                                 arm lift, power, training)
 docs/environment.md            — reference environment + Jetson-vs-laptop decision
 docs/remote_teleop.md          — remote teleop over Tailscale: setup, use, status and next steps
 scripts/install_remote_host.sh / install_remote_client.sh — robot laptop / remote laptop setup
