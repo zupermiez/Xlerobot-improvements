@@ -10,7 +10,9 @@ Ctrl-C. Joy-Con drops and network drops don't end it: it keeps sending and re-at
 
 Joy-Con controls (same as the local 7_ script, plus):
   hold HOME 1 s   engage / disengage (or the dashboard button, or E)
-  PLUS            home pose (arms to zero; engage again afterwards)
+  PLUS            home pose (arms to zero; engage again afterwards), recalibrates + levels the right wrist
+  HOME / CAPTURE  right / left arm to neutral, wrist level at the Joy-Con's current tilt
+  MINUS           recalibrates + levels the left wrist
 """
 
 from __future__ import annotations

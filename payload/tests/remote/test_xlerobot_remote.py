@@ -557,3 +557,75 @@ def test_real_reconnect_bus_finds_renamed_port_and_holds_pose(tmp_path, monkeypa
     assert order.index("Goal_Position") < order.index("torque_on")
     torque = [c for c in calls if c[0] == "torque_on"][0][1]
     assert torque == robot.right_arm_motors and not any("wheel" in m for m in torque)
+
+
+def test_joycon_calibration_ignores_replies_to_other_commands():
+    """A stray 0x21 reply used to be stored as sensor calibration, so a flat Joy-Con read as tilted."""
+    from joyconrobotics.joycon import JoyCon
+
+    good = bytes(range(24))
+
+    def reply(sub, body):
+        return (bytes([0x21]) + bytes(12) + bytes([0x80, sub]) + body).ljust(49, b"\xee")
+
+    class Dev:
+        def __init__(self):
+            self.queue, self.writes = [], 0
+
+        def write(self, data):
+            self.writes += 1
+            if self.writes == 1:  # the first request's answer is lost
+                return
+            arg = data[-5:]
+            other = (0x8026).to_bytes(4, "little") + b"\x02"
+            self.queue += [bytes([0x30]).ljust(49, b"\0"), reply(0x40, b""), reply(0x10, other + b"\xff\xff"),
+                           reply(0x10, arg + good)]
+
+        def read(self, size, timeout=None):
+            return self.queue.pop(0) if self.queue else b""
+
+    jc = object.__new__(JoyCon)
+    jc.enable, jc._packet_number, jc._joycon_device = False, 0, Dev()
+    jc._close = lambda: None
+    assert jc._spi_flash_read(0x6020, 24) == good
+    assert jc._joycon_device.writes == 2
+
+
+def test_home_and_recalibration_level_the_wrist():
+    from unittest import mock
+
+    from lerobot.robots.xlerobot_2wheels.remote.joycon_source import _fixed_axes_class
+    from lerobot.robots.xlerobot_2wheels.remote.teleop_logic import ArmMapper
+
+    jc = object.__new__(_fixed_axes_class())
+    tilt = [0.8, -0.9]
+    events = []
+    jc.joycon = mock.MagicMock()
+    jc.joycon.is_right.return_value = False
+    jc.joycon.get_stick_left_vertical.return_value = 2300
+    jc.joycon.get_stick_left_horizontal.return_value = 2000
+    jc.joycon.get_button_capture.return_value = 0
+    jc.button = mock.MagicMock(events=lambda: [events.pop(0) for _ in list(events)])
+    jc.reset_joycon = lambda: None
+    jc.get_orientation = lambda: (tilt[0], tilt[1], 0.0)
+    jc.joycon_stick_v_0, jc.joycon_stick_h_0 = 2300, 2000
+    jc.position, jc.offset_position_m = [0.05, 0.02, 0.01], [0.0, 0.0, 0.0]
+    jc.change_down_to_gripper, jc.last_gripper_button_state, jc.gripper_state = False, 0, 1
+    jc.button_control = 0
+
+    def wrist():
+        jc.common_update()
+        a = ArmMapper("left").update(jc.levelled([*jc.position, *tilt, 0.0]), 5.0)
+        return a["left_arm_wrist_flex.pos"], a["left_arm_wrist_roll.pos"]
+
+    assert abs(wrist()[1]) > 30  # follows gravity until told otherwise
+    jc.joycon.get_button_capture.return_value = 1
+    flex, roll = wrist()
+    assert abs(flex) < 3 and abs(roll) < 0.1 and jc.position == [0.0, 0.0, 0.0]
+    jc.joycon.get_button_capture.return_value = 0
+    tilt[:] = [0.8, -0.4]  # tilting from there still bends the wrist
+    assert wrist()[0] == pytest.approx(flex - 30, abs=0.5)
+    events.append(("minus", 1))
+    wrist()
+    flex, roll = wrist()  # recalibrated: level again
+    assert abs(flex) < 3 and abs(roll) < 0.1

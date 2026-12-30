@@ -105,7 +105,9 @@ xlerobot-remote            # or: xlerobot-remote <robot-tailscale-name-or-ip>
 | right Y / A / X / B | base forward / back / turn left / turn right |
 | left D-pad | head |
 | hold right HOME 1 s | engage / disengage |
-| right PLUS | home pose (arms to zero), then engage again |
+| right PLUS | home pose (arms to zero), then engage again; also recalibrates that Joy-Con and levels its wrist |
+| left MINUS | recalibrates that Joy-Con and levels its wrist |
+| tap right HOME / left CAPTURE | that arm to neutral, and the way the Joy-Con is held now becomes "wrist level" |
 
 ### Wrist cameras: which is left?
 

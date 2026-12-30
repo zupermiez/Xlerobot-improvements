@@ -114,17 +114,18 @@ class JoyCon:
         assert size <= 0x1d
         argument = address.to_bytes(4, "little") + size.to_bytes(1, "little")
         
-        ack, report = self._send_subcmd_get_response(b'\x10', argument)
-        if not ack:
-            raise IOError("After SPI read @ {address:#06x}: got NACK")
-        
-        out = report[7:size+7]
-        
-        # if out == JOYCON_REPORT_DEFAULT and report[:3] != JOYCON_COLOR_SUPPORT:
-        #     print(f'{report[:3]=}')
-        #     raise IOError("Something else than the expected ACK was recieved!")
-        
-        return out
+        # Replies to other commands (sensor setup, LEDs, other open handles, joycond) arrive on the same
+        # stream. Taking the first one as the answer stored garbage as sensor calibration: a Joy-Con lying
+        # flat read as tilted 60-80 deg (2026-12-30). Only accept the reply that echoes this address and size.
+        for _ in range(10):
+            self._write_output_report(b'\x01', b'\x10', argument)
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                report = bytes(self._joycon_device.read(self._INPUT_REPORT_SIZE, 100))
+                if len(report) >= 20 + size and report[0] == 0x21 and report[13] & 0x80 \
+                        and report[14] == 0x10 and report[15:20] == argument:
+                    return report[20:20 + size]
+        raise IOError(f"SPI read @ {address:#06x}: no matching reply")
 
     def _update_input_report(self):  # daemon thread
         while True and self.enable == True :

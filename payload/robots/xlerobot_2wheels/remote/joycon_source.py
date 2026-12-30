@@ -20,6 +20,8 @@ from .protocol import HandIntent
 logger = logging.getLogger(__name__)
 
 STALE_S = 0.5
+LEVEL_PITCH = 10 / 60  # rad; ArmMapper turns this pitch into a level wrist (its "+ 10" offset)
+REZERO_S = 1.0  # after a recalibration keep re-levelling this long, until the tilt filter has settled
 RIGHT_BUTTONS = ("x", "b", "y", "a", "home", "plus")
 LEFT_BUTTONS = ("up", "down", "left", "right", "capture", "minus")
 
@@ -29,6 +31,8 @@ def _fixed_axes_class():
 
     class FixedAxesJoyconRobotics(JoyconRobotics):
         home_presses = 0  # PLUS presses so far. button_control can't tell: see common_update
+        tilt_zero = None  # (roll, pitch) that counts as a level wrist; None = gravity decides
+        rezero_until = 0.0
 
         def __init__(self, device, **kwargs):
             super().__init__(device, **kwargs)
@@ -49,6 +53,11 @@ def _fixed_axes_class():
             roll, pitch, yaw = self.get_orientation()
             jc = self.joycon
             right = jc.is_right()
+            home = (jc.get_button_home() if right else jc.get_button_capture()) == 1
+            if home or time.monotonic() < self.rezero_until:
+                self.tilt_zero = (roll, pitch)  # however it's held now = wrist level
+            if self.tilt_zero is not None:
+                pitch -= self.tilt_zero[1]  # the stick moves the hand the way the gripper points
             v = jc.get_stick_right_vertical() if right else jc.get_stick_left_vertical()
             if v > 300 + self.joycon_stick_v_0 or v < self.joycon_stick_v_0 - 300:
                 d = speed_scale * (v - self.joycon_stick_v_0) / 1000
@@ -62,7 +71,7 @@ def _fixed_axes_class():
                 self.position[2] += speed_scale * self.dof_speed[2] * self.direction_reverse[2]
             if (jc.get_button_r_stick() if right else jc.get_button_l_stick()) == 1:
                 self.position[2] -= speed_scale * self.dof_speed[2] * self.direction_reverse[2]
-            if (jc.get_button_home() if right else jc.get_button_capture()) == 1:
+            if home:
                 self.position = self.offset_position_m.copy()
             for event_type, status in self.button.events():
                 if (right and event_type == "plus" and status == 1) or (not right and event_type == "minus" and status == 1):
@@ -71,6 +80,7 @@ def _fixed_axes_class():
                     # clears reset_button, so the press was never reported (2026-12-30). Count it first.
                     self.home_presses += 1
                     self.reset_joycon()
+                    self.rezero_until = time.monotonic() + REZERO_S
                 elif right and event_type == "a":
                     self.next_episode_button = status
                 elif right and event_type == "y":
@@ -98,6 +108,13 @@ def _fixed_axes_class():
                 else:
                     self.button_control = 0
             return self.position, self.gripper_state, self.button_control
+
+        def levelled(self, pose):
+            """The pose with roll / pitch relative to the last HOME / CAPTURE or recalibration."""
+            if self.tilt_zero is None:
+                return pose
+            x, y, z, roll, pitch, yaw = pose
+            return [x, y, z, roll - self.tilt_zero[0], pitch - self.tilt_zero[1] + LEVEL_PITCH, yaw]
 
     return FixedAxesJoyconRobotics
 
@@ -164,6 +181,7 @@ class Hand:
             return HandIntent(), 0
         try:
             pose, grip, _ = self.jc.get_control()
+            pose = self.jc.levelled(pose)
             j = self.jc.joycon
             names = RIGHT_BUTTONS if self.side == "right" else LEFT_BUTTONS
             btn = frozenset(n for n in names if getattr(j, f"get_button_{n}")() == 1)
